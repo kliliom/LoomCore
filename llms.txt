@@ -13,6 +13,7 @@ LoomCore emphasizes safety through Swift's type system and concurrency model. Th
 - `db.recordingReadRegion { … }` returns `(result, DatabaseRegion)`: table → column names read by the statements prepared inside, an empty set meaning the whole table. It throws `unexpectedState` without change tracking. `region.intersects(rowChange)` compares table names with `==`.
 - `expression == nil` / `expression != nil` (and `nil == expression`) render `IS NULL` / `IS NOT NULL`, the same SQL as `.isNull()` / `.isNotNull()`. Plain Swift optionals of one and two levels (`user.name`, `values.first` of a `[Int?]`, `cache[key]` of a `[String: Int?]`) keep Swift's own comparison and stay `Bool` in every context. An optional nested three or more levels deep (`Int???`) needs a type annotation for `!= nil` outside a `Bool` context: `let has: Bool = x != nil`. A NON-optional `Bindable` value compared with `nil` outside a `Bool` context (`let b = count == nil`) is an expression, not `false`.
 - In a file that imports Foundation, the bare name `Expression` is ambiguous with `Foundation.Expression` (macOS 15 / iOS 18 SDKs): write `SQLExpression` (a typealias) — `some SQLExpression<Bool>`, `any SQLExpression<Int>`.
+- A task that is already cancelled when it calls `transaction { }` throws `CancellationError` before `BEGIN`: the body does not run and no `Service` callback fires. `exec`/`query`/`execScript` likewise execute nothing for a cancelled task. `COMMIT`, `ROLLBACK`, `SAVEPOINT` and `RELEASE` are never cancelled.
 - The `Database` class is `@DatabaseActor` isolated. You cannot call its methods from arbitrary async contexts without hopping to the actor.
 - String interpolation defaults to safe `.bind` mode. Use `.raw` mode only for trusted SQL identifiers (table/column names), never for user input. `.raw` is only available for values conforming to `CustomStringConvertible`; everything else must bind.
 - When using managed indices (`ManagedIndex`), the index auto-increments around bind/column operations — for parameters it increments *before* binding (index starts at 0, so the first bind uses 1); for columns it increments *after* reading (so the first read uses 0). This matches SQLite's 1-based parameter / 0-based column convention.
@@ -201,9 +202,15 @@ db.foreignKeyCheck(_:) async   // PRAGMA foreign_key_check for one table or all 
                                // [ForeignKeyCheckRow(table, rowID?, parent, foreignKeyID)]; works with
                                // foreign_keys off; row order across tables is unspecified
 db.getLegacyAlterTable() async // PRAGMA legacy_alter_table -> Bool; setLegacyAlterTable(_:) sets it
-db.getBusyTimeout() async      // -> Int32 ms; 0 (default) fails immediately with SQLITE_BUSY
+db.getBusyTimeout() async      // -> Int32 ms as stored by setBusyTimeout; 0 (default) fails
+                               // immediately with SQLITE_BUSY
 db.setBusyTimeout(milliseconds:) async  // Retry locks inside sqlite3_step for up to N ms; the wait
-                               // holds the global DatabaseActor, so keep timeouts modest
+                               // holds the global DatabaseActor, so keep timeouts modest.
+                               // Cancellable: installs LoomCore's own busy handler, which gives up
+                               // at the next back-off step (<= 100 ms) on task cancellation
+                               // (-> CancellationError) or interrupt() (-> .busy). NEVER set it with
+                               // a raw `PRAGMA busy_timeout`: that replaces the handler with SQLite's
+                               // uncancellable one and getBusyTimeout() does not see it
 ```
 
 ### Binding and extraction
@@ -496,7 +503,7 @@ let existing = await db.service(CacheInvalidationService.self)
 - `Sources/LoomCore/Database/Database+Transaction.swift` — Transaction API, lock modes (deferred/immediate/exclusive), SAVEPOINT-based nesting
 - `Sources/LoomCore/Database/Database+StatementGuards.swift` — Per-statement invariants: refuses statements after SQLite auto-rolled back a transaction, checks bound-value count
 - `Sources/LoomCore/Database/Database+Gate.swift` — Transaction gate: suspends operations from tasks outside the active transaction until commit/rollback
-- `Sources/LoomCore/Database/Database+Cancellation.swift` — Public `interrupt()` and the interrupt-on-cancel wrapper armed around exec/query/execScript
+- `Sources/LoomCore/Database/Database+Cancellation.swift` — Public `interrupt()` and the interrupt-on-cancel wrapper armed around exec/query/execScript and the `BEGIN` of a transaction
 - `Sources/LoomCore/Database/Interruptor.swift` — Off-actor interrupt channel (lock-guarded `sqlite3_interrupt`, ticket-scoped; the one exception to "no internal locking")
 - `Sources/LoomCore/Database/TransactionToken.swift` — Task-local transaction membership token (inherited by structured children and `Task {}`, not `Task.detached`)
 - `Sources/LoomCore/Database/Database+Binder.swift` — `ManagedIndex` and the `Binder`/`Stepper`/`ManagedBinder`/`ManagedStepper` typealiases

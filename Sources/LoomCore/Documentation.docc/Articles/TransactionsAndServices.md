@@ -130,7 +130,7 @@ Prefer ``Database/transaction(kind:_:)``, or ``Database/execScript(_:)`` for a s
 
 A second connection — another process, or another `Database` on the same file — can hold a lock that makes a statement fail with ``SQLiteResultCode/busy``. Three tools, in the order to reach for them:
 
-- **``Database/setBusyTimeout(milliseconds:)``** — SQLite retries the lock inside `sqlite3_step` for up to the timeout before failing. Keep it modest: the wait sleeps while holding the global ``DatabaseActor``, stalling every `Database` in the process for its duration. ``Database/interrupt()`` (and task cancellation) aborts a busy wait.
+- **``Database/setBusyTimeout(milliseconds:)``** — SQLite retries the lock inside `sqlite3_step` for up to the timeout before failing. Keep it modest: the wait sleeps while holding the global ``DatabaseActor``, stalling every `Database` in the process for its duration. The wait is cancellable: LoomCore's busy handler gives up at its next back-off step (at most 100 ms) when the task is cancelled, which throws `CancellationError`, or when ``Database/interrupt()`` is called, which fails the statement with ``SQLiteResultCode/busy``. Set the timeout through this method only — a raw `PRAGMA busy_timeout` replaces the handler with SQLite's own, which nothing can cut short. The `COMMIT` of a transaction is never cancelled and can wait for the whole timeout.
 - **``TransactionKind/immediate``** — a transaction that will write should fail fast at `BEGIN` rather than mid-transaction after doing work.
 - **Retry at the call site** — for contention that outlasts a reasonable timeout:
 

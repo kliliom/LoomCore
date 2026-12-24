@@ -38,6 +38,8 @@ Cancellation is ambient — no opt-in, no API knob:
 
 - **Waiting at the gate** — a cancelled waiter resumes throwing `CancellationError`, leaving the in-flight transaction undisturbed.
 - **Mid-statement** — cancelling a task whose `exec`, `query`, or `execScript` is stepping aborts the statement via `sqlite3_interrupt` (the one SQLite call that is safe cross-thread on a live connection) and throws `CancellationError`. This works even inside a single long-running step, and a per-operation ticket guarantees a late-firing cancellation can never abort a different task's statement.
+- **Waiting for a lock** — a statement waiting under ``Database/setBusyTimeout(milliseconds:)`` stops waiting at the next back-off step and throws `CancellationError`. The same holds for the `BEGIN` of ``Database/transaction(kind:_:)``, which waits for another connection's lock with `.immediate` and `.exclusive`.
+- **Before a transaction** — a task that is already cancelled when it calls ``Database/transaction(kind:_:)`` throws `CancellationError` before `BEGIN`: the body does not run and services see no ``Database/Service/transactionWillBegin()``. A nested scope is not affected; `SAVEPOINT` waits for nothing, and `COMMIT`, `ROLLBACK` and `RELEASE` are never cancelled.
 
 An interrupted **write** inside an explicit transaction makes SQLite roll the whole transaction back; ``Database/transaction(kind:_:)`` recognizes that, reports a rollback to services, and leaves the connection open.
 

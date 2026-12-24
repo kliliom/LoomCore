@@ -482,51 +482,108 @@ extension Database {
 // MARK: - Busy Timeout
 
 extension Database {
-  /// Returns the busy timeout in milliseconds.
+  /// Returns the busy timeout in milliseconds, as set through
+  /// ``setBusyTimeout(milliseconds:)``.
   ///
   /// `0` — the default on a fresh connection — means lock contention fails immediately
   /// with ``SQLiteResultCode/busy`` instead of waiting.
+  ///
+  /// The value is the one LoomCore stored. A raw `PRAGMA busy_timeout = N` issued through
+  /// `exec` is not reflected here; see the warning on ``setBusyTimeout(milliseconds:)``.
   public func getBusyTimeout() async throws -> Int32 {
-    let result = try await query("PRAGMA busy_timeout") { stmt, _ in
-      try Int32.column(of: stmt, at: 0)
-    }
-
-    guard let timeout = result.first else {
-      throw LoomError.core(.unexpectedState, message: "busy_timeout returned no value")
-    }
-
-    return timeout
+    _ = try handle.ptr
+    return handle.resourceStore.busyTimeout
   }
 
   /// Sets the busy timeout and returns the value actually applied.
   ///
   /// While the timeout is nonzero, a statement that hits a locked database retries inside
   /// `sqlite3_step` for up to that long before failing with ``SQLiteResultCode/busy``.
-  /// Pass `0` to fail immediately again.
+  /// Pass `0` to fail immediately again; a negative value is `0`.
   ///
   /// ```swift
   /// let db = try await Database.open(url: URL(fileURLWithPath: "/tmp/shared.sqlite"))
   /// try await db.setBusyTimeout(milliseconds: 250)
   /// ```
   ///
+  /// The wait is cancellable. LoomCore installs its own busy handler, which sleeps with
+  /// SQLite's back-off steps (at most 100 ms each) and gives up at the next step when the
+  /// task running the statement is cancelled or ``interrupt()`` is called. A cancelled
+  /// `exec`, `query`, `execScript` or ``transaction(kind:_:)`` waiting at its `BEGIN` then
+  /// throws `CancellationError`; after ``interrupt()`` the statement throws
+  /// ``SQLiteResultCode/busy``. The `COMMIT` of a transaction is not cancellable and can
+  /// wait for the whole timeout.
+  ///
   /// - Warning: The busy wait sleeps inside the statement while it holds the global
   ///   ``DatabaseActor``, stalling every `Database` in the process for its duration — keep
-  ///   timeouts modest. ``interrupt()`` (and thus task cancellation) aborts a busy wait.
+  ///   timeouts modest.
+  ///
+  /// - Warning: Set the timeout through this method only. A raw `PRAGMA busy_timeout = N`
+  ///   replaces LoomCore's handler with SQLite's own, which neither cancellation nor
+  ///   ``interrupt()`` can end, while ``getBusyTimeout()`` keeps returning the value set here.
   ///
   /// - Parameter milliseconds: Wait budget per lock acquisition, or `0` to disable waiting.
   @discardableResult
   public func setBusyTimeout(milliseconds: Int32) async throws -> Int32 {
-    // PRAGMA busy_timeout = N returns a row with the applied value, so this must go
-    // through `query` — `exec` would throw on the unexpected SQLITE_ROW.
-    let result = try await query("PRAGMA busy_timeout = \(milliseconds, mode: .raw)") { stmt, _ in
-      try Int32.column(of: stmt, at: 0)
+    try await gate()
+    let dbPtr = try handle.ptr
+    let store = handle.resourceStore
+    let applied = max(0, milliseconds)
+
+    if applied > 0 {
+      let context = Unmanaged.passUnretained(store.hookContext).toOpaque()
+      try check(sqlite3_busy_handler(dbPtr, busyHandlerCallback, context), db: dbPtr, is: SQLITE_OK)
+    } else {
+      try check(sqlite3_busy_handler(dbPtr, nil, nil), db: dbPtr, is: SQLITE_OK)
+    }
+    store.busyTimeout = applied
+    return applied
+  }
+}
+
+extension DatabaseHandle.ResourceStore {
+  // SQLite's own back-off table (`sqliteDefaultBusyCallback`): the sleep before retry
+  // number `n`, and the time already slept before it.
+  private static let busyDelays: [Int32] = [1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50, 100]
+  private static let busyTotals: [Int32] = [0, 1, 3, 8, 18, 33, 53, 78, 103, 128, 178, 228]
+
+  /// One invocation of the busy handler: sleeps for the next back-off step and returns
+  /// `1` (try again), or returns `0` (fail with `SQLITE_BUSY`) when the budget is used up
+  /// or an interrupt was requested for the running operation.
+  func busyWait(attempt: Int32) -> Int32 {
+    guard !interruptor.isInterruptRequested else { return 0 }
+
+    let last = Self.busyDelays.count - 1
+    var delay: Int32
+    let prior: Int64
+    if attempt >= 0, Int(attempt) <= last {
+      delay = Self.busyDelays[Int(attempt)]
+      prior = Int64(Self.busyTotals[Int(attempt)])
+    } else {
+      delay = Self.busyDelays[last]
+      prior = Int64(Self.busyTotals[last]) + Int64(delay) * (Int64(attempt) - Int64(last))
     }
 
-    guard let timeout = result.first else {
-      throw LoomError.core(.unexpectedState, message: "busy_timeout returned no value")
+    let budget = Int64(busyTimeout)
+    if prior + Int64(delay) > budget {
+      let remaining = budget - prior
+      guard remaining > 0 else { return 0 }
+      delay = Int32(remaining)
     }
 
-    return timeout
+    sqlite3_sleep(delay)
+    return 1
+  }
+}
+
+// SQLite calls the busy handler synchronously from inside the call that met the lock, and
+// LoomCore makes every such call on `DatabaseActor`, which is what makes `assumeIsolated`
+// valid here. The context is the store's `HookContext`, which outlives the connection.
+private let busyHandlerCallback: @convention(c) (UnsafeMutableRawPointer?, Int32) -> Int32 = { context, attempt in
+  guard let context else { return 0 }
+  let hookContext = Unmanaged<HookContext>.fromOpaque(context)
+  return DatabaseActor.assumeIsolated {
+    hookContext.takeUnretainedValue().store?.busyWait(attempt: attempt) ?? 0
   }
 }
 

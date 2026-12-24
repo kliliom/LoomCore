@@ -81,6 +81,15 @@ extension Database {
   /// while it is in flight receives no callbacks until the next transaction, and a service
   /// shut down while it is in flight receives no terminal callback.
   ///
+  /// ## Cancellation
+  ///
+  /// A task that is already cancelled when it calls this method throws `CancellationError`
+  /// before `BEGIN`: the body does not run and services receive no callback. A task
+  /// cancelled while its `BEGIN` waits for another connection's lock (`.immediate` and
+  /// `.exclusive`, under ``setBusyTimeout(milliseconds:)``) stops waiting and throws
+  /// `CancellationError` as well. Once the body runs, cancellation reaches it through the
+  /// statements it executes; `COMMIT` and `ROLLBACK` themselves are never cancelled.
+  ///
   /// ## Nested calls
   ///
   /// Calling `transaction` from inside an active transaction opens a `SAVEPOINT` scope:
@@ -185,7 +194,13 @@ extension Database {
     // Machinery statements bypass the gate: the token is installed but not yet bound
     // as the task-local, and the transaction must never wait on itself. BEGIN runs
     // before the service hooks so a failed BEGIN fires none of them.
-    try execCore(raw: beginStatement, cacheable: false)
+    //
+    // BEGIN is the one machinery statement under the cancellation handler: BEGIN IMMEDIATE
+    // and BEGIN EXCLUSIVE can wait for another connection's lock, and a cancelled task must
+    // not sit out the whole busy timeout. A task that is already cancelled does not begin.
+    try await withInterruptOnCancellation {
+      try execCore(raw: beginStatement, cacheable: false)
+    }
 
     return try await TransactionToken.$current.withValue(token) {
       let participants = signalTransactionWillBegin()

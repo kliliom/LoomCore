@@ -18,6 +18,11 @@ final class Interruptor: Sendable {
     var dbPtr: OpaquePointer?
     var owner: UInt64?
     var nextTicket: UInt64 = 0
+
+    // Set when an interrupt was requested for the operation that owns the channel. The
+    // busy handler reads it: `sqlite3_interrupt` alone does not end a busy wait, because
+    // SQLite checks its interrupt flag in the statement loop, not while waiting for a lock.
+    var interruptRequested = false
   }
 
   private let state: OSAllocatedUnfairLock<State>
@@ -33,6 +38,7 @@ final class Interruptor: Sendable {
     state.withLockUnchecked { state in
       state.nextTicket += 1
       state.owner = state.nextTicket
+      state.interruptRequested = false
       return state.nextTicket
     }
   }
@@ -41,6 +47,7 @@ final class Interruptor: Sendable {
     state.withLockUnchecked { state in
       if state.owner == ticket {
         state.owner = nil
+        state.interruptRequested = false
       }
     }
   }
@@ -48,6 +55,7 @@ final class Interruptor: Sendable {
   func interrupt(ticket: UInt64) {
     state.withLockUnchecked { state in
       guard state.owner == ticket, let dbPtr = state.dbPtr else { return }
+      state.interruptRequested = true
       sqlite3_interrupt(dbPtr)
     }
   }
@@ -55,8 +63,16 @@ final class Interruptor: Sendable {
   func interrupt() {
     state.withLockUnchecked { state in
       guard let dbPtr = state.dbPtr else { return }
+      if state.owner != nil {
+        state.interruptRequested = true
+      }
       sqlite3_interrupt(dbPtr)
     }
+  }
+
+  // Whether an interrupt was requested for the operation that currently owns the channel.
+  var isInterruptRequested: Bool {
+    state.withLockUnchecked { $0.interruptRequested }
   }
 
   // Disconnects the pointer under the lock so no interrupt can race the

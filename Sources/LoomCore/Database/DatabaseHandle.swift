@@ -95,6 +95,10 @@ extension DatabaseHandle {
     // `SQLITE_DELETE` that follows a drop names the same object and must not be ignored.
     var rememberedDropName: String?
 
+    // The busy timeout in milliseconds that LoomCore's busy handler enforces; 0 means no
+    // handler is installed and a locked database fails at once.
+    var busyTimeout: Int32 = 0
+
     // Set while `execScript` runs inside a transaction scope: the authorizer then denies
     // `COMMIT` and `ROLLBACK`, so a script cannot end the enclosing transaction.
     var isGuardingScript = false
