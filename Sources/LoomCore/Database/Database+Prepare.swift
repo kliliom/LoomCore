@@ -65,6 +65,24 @@ public struct StatementHandle: ~Copyable, Sendable {
   }
 }
 
+extension StatementHandle {
+  /// Whether the column at 0-based `index` of the current row is `NULL`.
+  ///
+  /// The probe does not convert the value and does not advance anything, so a typed
+  /// ``Bindable/column(of:at:)`` read of the same column afterwards sees it unchanged:
+  ///
+  /// ```swift
+  /// let db = try await Database.openInMemory()
+  /// let names = try await db.query("SELECT NULL") { stmt, _ in
+  ///   stmt.isNull(at: 0) ? "unknown" : try String.column(of: stmt, at: 0)
+  /// }
+  /// ```
+  @DatabaseActor
+  public func isNull(at index: Int32) -> Bool {
+    sqlite3_column_type(stmtPtr, index) == SQLITE_NULL
+  }
+}
+
 /// Bytes SQLite's tokenizer treats as inter-statement noise: whitespace and `;`.
 private func isTrailingNoiseByte(_ byte: CChar) -> Bool {
   switch byte {

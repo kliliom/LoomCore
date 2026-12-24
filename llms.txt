@@ -116,6 +116,10 @@ db.exec(_:)                    // SQLStatement
 db.exec(raw:binder:)           // Manual binding
 db.exec(raw:)                  // No parameters
 db.execScript(_:)              // Multi-statement script, no parameters, not cached
+db.execReturningChangeCount(_:) // exec + sqlite3_changes64() -> Int, read in the same synchronous
+                               // stretch; meaningful for INSERT/UPDATE/DELETE only (SQLite keeps the
+                               // previous count after SELECT/PRAGMA/DDL); trigger and FK-action rows
+                               // are not counted
 ```
 
 `exec` and `query` prepare exactly one statement. SQL containing a second statement — or an
@@ -307,6 +311,9 @@ let result = try await db.query("SELECT email FROM users") { stmt, _ in
 }
 ```
 
+`stmt.isNull(at:)` (0-based) tells whether the column of the current row is NULL without
+converting it; a typed `column(of:at:)` read of the same column afterwards is unaffected.
+
 Column decoding is strict: reading a NULL into a non-optional type throws `LoomError.core(.nullValue, …)` (use `Optional` for nullable columns), and a value whose SQLite storage class doesn't match the requested type throws `LoomError.core(.typeMappingFailed, …)`. Numeric types accept INTEGER (Double/Float also accept REAL); `Date` binds as epoch REAL and reads only REAL/INTEGER epoch seconds — TEXT storage throws; for datetime TEXT columns (such as `CURRENT_TIMESTAMP` output) use `TextDate`, which binds and reads `YYYY-MM-DD HH:MM:SS.SSS` UTC datetime TEXT (`TextDate(date)` or `date.textDate`). `UUID` accepts a 16-byte BLOB or a textual UUID.
 
 ### Errors
@@ -445,6 +452,11 @@ let userInput = "'; DROP TABLE users; --"
 let bad: SQLStatement = "SELECT * FROM \(userInput, mode: .raw)"  // DANGEROUS
 ```
 
+`quotedSQLIdentifier(_:)` renders a name as a double-quoted identifier with embedded `"` doubled —
+the algorithm `ColumnExpression` and `FTS5Table` use. Use it for an identifier that must go
+through `.raw` mode and may contain spaces, quotes or keywords:
+`"DROP TABLE \(quotedSQLIdentifier(name), mode: .raw)"`.
+
 ### Services (transaction lifecycle hooks)
 
 ```swift
@@ -550,6 +562,7 @@ let existing = await db.service(CacheInvalidationService.self)
 - `Sources/LoomCore/Database/DatabaseHandle.swift` — Raw SQLite handle management, statement cache internals, resource cleanup timing
 - `Sources/LoomCore/Database/Database+Prepare.swift` — Statement preparation, cache hits/misses
 - `Sources/LoomCore/Utilities/Check.swift` — SQLite error checking helpers, result code validation
+- `Sources/LoomCore/Utilities/QuoteEscaping.swift` — `quotedSQLIdentifier(_:)` and the quote-doubling it shares with `ColumnExpression` and `FTS5Table`
 
 ### Specialized bindings
 

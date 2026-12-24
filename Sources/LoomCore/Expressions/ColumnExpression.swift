@@ -68,6 +68,6 @@ public struct ColumnExpression<T>: Expression {
   }
 
   private static func escape(_ name: String) -> String {
-    "\"\(name.doublingOccurrences(of: "\""))\""
+    quotedSQLIdentifier(name)
   }
 }

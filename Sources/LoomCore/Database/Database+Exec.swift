@@ -196,6 +196,29 @@ extension Database {
   ) async throws {
     try await exec(raw: statement.sql, binder: statement.binder)
   }
+
+  /// Executes `statement` like ``exec(_:)`` and returns the number of rows it changed
+  /// (`sqlite3_changes64()`).
+  ///
+  /// ```swift
+  /// let db = try await Database.openInMemory()
+  /// try await db.exec("CREATE TABLE users (id INTEGER PRIMARY KEY, active INTEGER)")
+  /// let removed = try await db.execReturningChangeCount("DELETE FROM users WHERE active = \(false)")
+  /// ```
+  ///
+  /// The count is read in the same synchronous stretch as the statement, so it is not
+  /// affected by other tasks' writes. It is meaningful for `INSERT`, `UPDATE` and `DELETE`
+  /// only: SQLite does not reset the counter for any other statement, so after a `SELECT`, a
+  /// `PRAGMA` or DDL the result is the count of the last data-changing statement on the
+  /// connection. Rows changed by triggers and by foreign-key actions are not counted.
+  @discardableResult
+  public func execReturningChangeCount(_ statement: SQLStatement) async throws -> Int {
+    try await gate()
+    return try await withInterruptOnCancellation {
+      try execStatementCore(raw: statement.sql, binder: statement.binder)
+      return Int(sqlite3_changes64(try handle.ptr))
+    }
+  }
 }
 
 // MARK: - Multi-Statement Scripts

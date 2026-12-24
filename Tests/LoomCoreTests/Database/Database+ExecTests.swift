@@ -456,4 +456,88 @@ struct DatabaseExecTests {
     let count = try await db.query("SELECT COUNT(*) FROM test") { stmt, _ in try Int.column(of: stmt, at: 0) }
     #expect(count == [2])
   }
+
+  // MARK: - Change count
+
+  @Test("execReturningChangeCount returns 0, 1 and n")
+  func testExecReturningChangeCount() async throws {
+    let db = try Database.openInMemory()
+    try await db.exec("CREATE TABLE t (x INTEGER)")
+
+    #expect(try await db.execReturningChangeCount("INSERT INTO t (x) VALUES (\(1))") == 1)
+    #expect(try await db.execReturningChangeCount("INSERT INTO t (x) VALUES (2), (3), (4)") == 3)
+    #expect(try await db.execReturningChangeCount("UPDATE t SET x = x + 10 WHERE x > \(2)") == 2)
+    #expect(try await db.execReturningChangeCount("UPDATE t SET x = 0 WHERE x = \(999)") == 0)
+    #expect(try await db.execReturningChangeCount("DELETE FROM t WHERE x = \(999)") == 0)
+    #expect(try await db.execReturningChangeCount("DELETE FROM t") == 4)
+
+    // The result may be ignored.
+    try await db.execReturningChangeCount("INSERT INTO t (x) VALUES (5)")
+  }
+
+  @Test("execReturningChangeCount does not count rows changed by a trigger")
+  func testExecReturningChangeCountIgnoresTriggers() async throws {
+    let db = try Database.openInMemory()
+    try await db.execScript(
+      """
+      CREATE TABLE t (x INTEGER);
+      CREATE TABLE log (x INTEGER);
+      CREATE TRIGGER t_insert AFTER INSERT ON t BEGIN
+        INSERT INTO log (x) VALUES (NEW.x), (NEW.x), (NEW.x);
+      END;
+      """
+    )
+
+    #expect(try await db.execReturningChangeCount("INSERT INTO t (x) VALUES (1)") == 1)
+  }
+
+  // Pins the documented limit: SQLite leaves the counter alone for anything that is not an
+  // INSERT, UPDATE or DELETE.
+  @Test("execReturningChangeCount after a non-data statement returns the previous count")
+  func testExecReturningChangeCountAfterDDL() async throws {
+    let db = try Database.openInMemory()
+    try await db.exec("CREATE TABLE t (x INTEGER)")
+    try await db.exec("INSERT INTO t (x) VALUES (1), (2)")
+
+    #expect(try await db.execReturningChangeCount("DELETE FROM t") == 2)
+    #expect(try await db.execReturningChangeCount("CREATE TABLE other (x INTEGER)") == 2)
+  }
+
+  @Test("execReturningChangeCount is not affected by another task's writes")
+  func testExecReturningChangeCountUnderConcurrency() async throws {
+    let db = try Database.openInMemory()
+    try await db.exec("CREATE TABLE t (x INTEGER)")
+    try await db.exec("CREATE TABLE noise (x INTEGER)")
+
+    try await withThrowingTaskGroup(of: Void.self) { group in
+      for round in 0..<50 {
+        group.addTask {
+          try await db.exec("INSERT INTO noise (x) VALUES (1), (2), (3), (4), (5)")
+        }
+        group.addTask {
+          let count = try await db.execReturningChangeCount("INSERT INTO t (x) VALUES (\(round))")
+          #expect(count == 1)
+        }
+      }
+      try await group.waitForAll()
+    }
+  }
+
+  @Test("execReturningChangeCount throws like exec")
+  func testExecReturningChangeCountThrows() async throws {
+    let db = try Database.openInMemory()
+    try await db.exec("CREATE TABLE t (x INTEGER UNIQUE)")
+    try await db.exec("INSERT INTO t (x) VALUES (1)")
+
+    await #expect {
+      try await db.execReturningChangeCount("INSERT INTO t (x) VALUES (\(1))")
+    } throws: { error in
+      (error as? LoomError)?.sqliteExtended == .constraintUnique
+    }
+    await #expect {
+      try await db.execReturningChangeCount("DELETE FROM t; DELETE FROM t")
+    } throws: { error in
+      (error as? LoomError)?.core == .trailingSQL
+    }
+  }
 }

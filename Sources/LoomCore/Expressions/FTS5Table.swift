@@ -83,7 +83,7 @@ public struct FTS5Table: Sendable, Hashable {
   }
 
   static func escape(_ name: String) -> String {
-    "\"\(name.doublingOccurrences(of: "\""))\""
+    quotedSQLIdentifier(name)
   }
 }
 

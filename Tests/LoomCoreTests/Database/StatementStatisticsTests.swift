@@ -374,4 +374,17 @@ struct StatementStatisticsTests {
     }
   }
   #endif
+
+  @Test("execReturningChangeCount is recorded like exec")
+  func testRecordsExecReturningChangeCount() async throws {
+    let db = try Database.openInMemory()
+    try await db.exec("CREATE TABLE t (x INTEGER)")
+
+    let (count, statements) = try await db.recordingExecutedSQL {
+      try await db.execReturningChangeCount("INSERT INTO t (x) VALUES (\(1))")
+    }
+
+    #expect(count == 1)
+    #expect(statements == ["INSERT INTO t (x) VALUES ( ? )"])
+  }
 }
