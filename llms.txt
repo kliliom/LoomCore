@@ -291,6 +291,14 @@ let result = try await db.query("SELECT email FROM users") { stmt, _ in
 
 Column decoding is strict: reading a NULL into a non-optional type throws `LoomError.core(.nullValue, …)` (use `Optional` for nullable columns), and a value whose SQLite storage class doesn't match the requested type throws `LoomError.core(.typeMappingFailed, …)`. Numeric types accept INTEGER (Double/Float also accept REAL); `Date` binds as epoch REAL and reads only REAL/INTEGER epoch seconds — TEXT storage throws; for datetime TEXT columns (such as `CURRENT_TIMESTAMP` output) use `TextDate`, which binds and reads `YYYY-MM-DD HH:MM:SS.SSS` UTC datetime TEXT (`TextDate(date)` or `date.textDate`). `UUID` accepts a 16-byte BLOB or a textual UUID.
 
+### Errors
+
+Every failure is a `LoomError` (`code`, `message`). Accessors: `error.sqlite: SQLiteResultCode?` (always a primary code — `LoomError.sqlite(_:message:)` stores `code & 0xFF`), `error.sqliteExtended: SQLiteExtendedResultCode?` (e.g. `.constraintUnique`, `.constraintForeignKey`, `.constraintNotNull`, `.busyTimeout`; set when the failing call had a connection, including a failed `open`; `nil` for core errors; not part of `==`/`hash`), `error.core: LoomCoreErrorCode?`. `sqliteExtended?.primary` gives the primary code back.
+
+- `String(describing: error)` / `"\(error)"` is `<code name>: <message>` — `SQLITE_CONSTRAINT_UNIQUE: UNIQUE constraint failed: users.email`, `typeMappingFailed: Column at index 2 has storage class TEXT, cannot return Int.`. `error.localizedDescription` is `message` (`LoomError` is a `LocalizedError`).
+- LoomCore's decode failures (`nullValue`, `typeMappingFailed`) name the column index and the Swift type, never the stored value. Do not match on message text that used to quote a value.
+- The message of a SQLite error is SQLite's own text: it names tables, columns and constraints, and a few errors quote part of a bound value (`no such column: …` for an FTS5 query, `bad JSON path: '…'`). Treat it like the SQL when deciding what to log.
+
 ### Dates: `Date` vs `TextDate`
 
 Two ways to store a moment in time — pick by the column's declared type:
@@ -495,6 +503,7 @@ let existing = await db.service(CacheInvalidationService.self)
 
 - `Sources/LoomCore/Utilities/LoomError.swift` — Unified error type, SQLite error code wrapping
 - `Sources/LoomCore/Utilities/SQLiteResultCode.swift` — SQLite result codes (SQLITE_OK, SQLITE_ROW, SQLITE_DONE, etc.)
+- `Sources/LoomCore/Utilities/SQLiteExtendedResultCode.swift` — SQLite extended result codes (SQLITE_CONSTRAINT_UNIQUE, SQLITE_BUSY_TIMEOUT, etc.)
 - `Sources/LoomCore/Utilities/LoomCoreErrorCode.swift` — Library-specific error codes
 
 ### Advanced features

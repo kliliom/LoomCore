@@ -147,8 +147,39 @@ extension LoomError {
   ///   throw LoomError.sqlite(raw, message: msg)
   /// }
   /// ```
+  ///
+  /// The primary code is stored: an extended code such as `SQLITE_CONSTRAINT_UNIQUE`, which
+  /// SQLite returns on a connection where `sqlite3_extended_result_codes` was enabled, is
+  /// reduced to `SQLITE_CONSTRAINT`, so ``sqlite`` always matches a ``SQLiteResultCode``
+  /// constant.
   public static func sqlite(_ code: Int32, message: String) -> LoomError {
-    LoomError(code: SQLiteResultCode(rawValue: code), message: message)
+    LoomError(code: SQLiteResultCode(rawValue: code & 0xFF), message: message)
+  }
+
+  /// Builds the error for a call that failed on `connection`, with SQLite's message and
+  /// extended result code read from it.
+  ///
+  /// `sqlite3_extended_errcode` returns the extended code whether or not the connection has
+  /// extended result codes enabled. Call this before anything else runs on the connection,
+  /// and before closing it.
+  @DatabaseActor
+  static func sqlite(_ code: Int32, connection: OpaquePointer) -> LoomError {
+    LoomError(
+      code: SQLiteResultCode(rawValue: code & 0xFF),
+      message: String(cString: sqlite3_errmsg(connection)),
+      extended: SQLiteExtendedResultCode(rawValue: sqlite3_extended_errcode(connection))
+    )
+  }
+}
+
+extension LoomError {
+  /// The extended SQLite result code, when the error came from a SQLite call that had a
+  /// connection to ask.
+  ///
+  /// `nil` for core errors and for failures raised without a connection, such as an error
+  /// built with ``sqlite(_:message:)``. Not part of `==` or `hash(into:)`.
+  public var sqliteExtended: SQLiteExtendedResultCode? {
+    extended
   }
 }
 

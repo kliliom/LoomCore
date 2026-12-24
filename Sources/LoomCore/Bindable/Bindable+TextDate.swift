@@ -50,7 +50,7 @@ public struct TextDate: Bindable, Hashable {
       throw LoomError.core(
         .typeMappingFailed,
         message:
-          "Column at index \(index) holds \"\(text)\", which is not a recognized datetime, cannot return TextDate."
+          "Column at index \(index) holds text that is not a recognized datetime, cannot return TextDate."
       )
     }
     return TextDate(date)

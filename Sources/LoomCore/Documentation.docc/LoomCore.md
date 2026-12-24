@@ -141,3 +141,4 @@ Concept-level explanations of how LoomCore is put together.
 - ``LoomError/ErrorCode``
 - ``LoomCoreErrorCode``
 - ``SQLiteResultCode``
+- ``SQLiteExtendedResultCode``

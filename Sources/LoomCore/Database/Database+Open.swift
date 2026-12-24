@@ -61,9 +61,13 @@ extension Database {
     var ptr: OpaquePointer?
     let code = sqlite3_open(filename, &ptr)
     guard code == SQLITE_OK else {
-      let message = ptr.map { String(cString: sqlite3_errmsg($0)) } ?? String(cString: sqlite3_errstr(code))
+      // SQLite hands back a connection also when the open fails. Read the message and the
+      // extended code from it before closing it.
+      let error =
+        ptr.map { LoomError.sqlite(code, connection: $0) }
+        ?? LoomError.sqlite(code, message: String(cString: sqlite3_errstr(code)))
       sqlite3_close(ptr)
-      throw LoomError.sqlite(code, message: message)
+      throw error
     }
     guard let ptr else {
       throw LoomError.core(.unexpectedState, message: "sqlite3_open() did not return a database pointer.")

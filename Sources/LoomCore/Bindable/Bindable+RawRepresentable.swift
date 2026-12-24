@@ -33,7 +33,7 @@ extension Bindable where Self: RawRepresentable, RawValue: Bindable {
     } else {
       throw LoomError.core(
         .typeMappingFailed,
-        message: "Column at index \(index) could not be mapped to \(Self.self) from raw value \(rawValue)."
+        message: "Column at index \(index) holds a raw value that does not map to \(Self.self)."
       )
     }
   }

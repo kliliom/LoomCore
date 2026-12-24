@@ -17,9 +17,9 @@ struct ErrorTests {
 
   @Test("LoomError.sqlite with unknown code preserves raw value")
   func sqliteUnknownCode() {
-    let error = LoomError.sqlite(999, message: "Unknown")
+    let error = LoomError.sqlite(99, message: "Unknown")
 
-    #expect(error.sqlite == SQLiteResultCode(rawValue: 999))
+    #expect(error.sqlite == SQLiteResultCode(rawValue: 99))
     #expect(error.message == "Unknown")
   }
 

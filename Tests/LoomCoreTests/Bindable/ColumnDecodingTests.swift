@@ -174,7 +174,7 @@ struct ColumnDecodingTests {
     await #expect(
       throws: LoomError.core(
         .typeMappingFailed,
-        message: "Column at index 0 holds 9223372036854775807, which is out of range for Int32."
+        message: "Column at index 0 holds an integer that is out of range for Int32."
       )
     ) {
       try await db.query("SELECT value FROM test") { stmt, _ in try Int32.column(of: stmt, at: 0) }

@@ -201,7 +201,7 @@ struct BindableTextDateTests {
     await #expect(
       throws: LoomError.core(
         .typeMappingFailed,
-        message: "Column at index 0 holds \"not a date\", which is not a recognized datetime, cannot return TextDate."
+        message: "Column at index 0 holds text that is not a recognized datetime, cannot return TextDate."
       )
     ) {
       try await db.query("SELECT value FROM test") { stmt, _ in

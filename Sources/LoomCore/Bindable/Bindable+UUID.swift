@@ -21,7 +21,7 @@ extension UUID: Bindable {
       guard let uuid = UUID(uuidString: text) else {
         throw LoomError.core(
           .typeMappingFailed,
-          message: "Column at index \(index) holds \"\(text)\", which is not a UUID string, cannot return UUID."
+          message: "Column at index \(index) holds text that is not a UUID string, cannot return UUID."
         )
       }
       return uuid

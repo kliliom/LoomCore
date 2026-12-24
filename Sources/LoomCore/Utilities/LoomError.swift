@@ -33,6 +33,50 @@ public struct LoomError: Error {
   public init(code: any ErrorCode, message: String) {
     self.code = code
     self.message = message
+    self.extended = nil
+  }
+
+  // The extended SQLite result code read from the connection the failing call ran on.
+  // Not part of `==` or `hash(into:)`.
+  let extended: SQLiteExtendedResultCode?
+
+  init(code: any ErrorCode, message: String, extended: SQLiteExtendedResultCode?) {
+    self.code = code
+    self.message = message
+    self.extended = extended
+  }
+}
+
+extension LoomError: CustomStringConvertible, LocalizedError {
+  /// The code followed by the message, for example
+  /// `SQLITE_CONSTRAINT_UNIQUE: UNIQUE constraint failed: user.email`.
+  ///
+  /// A SQLite code prints its extended name when one was captured, a core code the name of
+  /// its constant (`typeMappingFailed: Column at index 2 has storage class TEXT, cannot
+  /// return Int.`).
+  ///
+  /// The message of a SQLite error is SQLite's own text. It names tables, columns and
+  /// constraints, and for a few errors quotes part of the statement or of a bound value (a
+  /// malformed FTS5 query, a bad JSON path), so treat it as you treat the SQL itself when
+  /// deciding what to log.
+  public var description: String {
+    let name: String
+    if let extended {
+      name = extended.debugDescription
+    } else if let code = code as? any CustomDebugStringConvertible {
+      name = code.debugDescription
+    } else {
+      name = String(describing: code)
+    }
+    return "\(name): \(message)"
+  }
+
+  /// ``message``.
+  ///
+  /// Without this conformance `localizedDescription` is Foundation's generic "The operation
+  /// couldn’t be completed." text, which drops the one thing a log line needs.
+  public var errorDescription: String? {
+    message
   }
 }
 

@@ -67,6 +67,26 @@ public struct LoomCoreErrorCode: RawRepresentable, Hashable, Sendable {
 
 extension LoomCoreErrorCode: LoomError.ErrorCode {}
 
+extension LoomCoreErrorCode: CustomDebugStringConvertible {
+  /// The name of the matching static constant (`unexpectedState`, `databaseClosed`, …), or
+  /// `LoomCoreErrorCode(<rawValue>)` for a value that has none.
+  public var debugDescription: String {
+    switch self {
+    case .unexpectedState: return "unexpectedState"
+    case .databaseClosed: return "databaseClosed"
+    case .invalidDatabasePath: return "invalidDatabasePath"
+    case .nullValue: return "nullValue"
+    case .typeMappingFailed: return "typeMappingFailed"
+    case .trailingSQL: return "trailingSQL"
+    case .invalidScript: return "invalidScript"
+    case .transactionScopeLost: return "transactionScopeLost"
+    case .schemaMismatch: return "schemaMismatch"
+    case .parameterCountMismatch: return "parameterCountMismatch"
+    default: return "LoomCoreErrorCode(\(rawValue))"
+    }
+  }
+}
+
 extension LoomError {
   /// Builds a `LoomError` carrying a `LoomCoreErrorCode`.
   ///

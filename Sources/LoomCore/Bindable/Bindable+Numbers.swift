@@ -18,7 +18,7 @@ extension Int: Bindable {
     guard let value = Int(exactly: wide) else {
       throw LoomError.core(
         .typeMappingFailed,
-        message: "Column at index \(index) holds \(wide), which is out of range for Int."
+        message: "Column at index \(index) holds an integer that is out of range for Int."
       )
     }
     return value
@@ -54,7 +54,7 @@ extension Int32: Bindable {
     guard let value = Int32(exactly: wide) else {
       throw LoomError.core(
         .typeMappingFailed,
-        message: "Column at index \(index) holds \(wide), which is out of range for Int32."
+        message: "Column at index \(index) holds an integer that is out of range for Int32."
       )
     }
     return value
@@ -140,7 +140,7 @@ extension Float: Bindable {
     guard value.isFinite || !wide.isFinite else {
       throw LoomError.core(
         .typeMappingFailed,
-        message: "Column at index \(index) holds \(wide), which is out of range for Float."
+        message: "Column at index \(index) holds a number that is out of range for Float."
       )
     }
     return value

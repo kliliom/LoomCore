@@ -204,7 +204,7 @@ struct BindableNumbersTests {
     await #expect(
       throws: LoomError.core(
         .typeMappingFailed,
-        message: "Column at index 0 holds 1e+300, which is out of range for Float."
+        message: "Column at index 0 holds a number that is out of range for Float."
       )
     ) {
       try await db.query("SELECT value FROM test") { stmt, _ in try Float.column(of: stmt, at: 0) }

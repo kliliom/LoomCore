@@ -139,7 +139,7 @@ struct BindableUUIDTests {
     await #expect(
       throws: LoomError.core(
         .typeMappingFailed,
-        message: "Column at index 0 holds \"not-a-uuid\", which is not a UUID string, cannot return UUID."
+        message: "Column at index 0 holds text that is not a UUID string, cannot return UUID."
       )
     ) {
       try await db.query("SELECT id FROM test") { stmt, _ in

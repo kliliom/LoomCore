@@ -640,7 +640,7 @@ extension Database {
       // rather than failing the statement.
       return WALCheckpointInfo(busy: true, logPages: logPages, checkpointedPages: checkpointedPages)
     default:
-      throw LoomError.sqlite(code, message: String(cString: sqlite3_errmsg(dbPtr)))
+      throw LoomError.sqlite(code, connection: dbPtr)
     }
   }
 }

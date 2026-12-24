@@ -69,6 +69,6 @@ func requireStorageClass(
 @DatabaseActor
 func checkColumnAllocation(of stmt: borrowing StatementHandle) throws {
   if sqlite3_errcode(stmt.dbPtr) == SQLITE_NOMEM {
-    throw LoomError.sqlite(SQLITE_NOMEM, message: String(cString: sqlite3_errmsg(stmt.dbPtr)))
+    throw LoomError.sqlite(SQLITE_NOMEM, connection: stmt.dbPtr)
   }
 }

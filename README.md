@@ -322,6 +322,22 @@ A service that overrides `usesChangeTracking` to return `true` also receives `ro
 
 `db.service(_:)` looks a service up without creating it. `db.close()` removes every registered service and calls its `shutdown()` before the connection closes, exactly as `db.shutdownService(_:)` does for one.
 
+## Errors
+
+Every failure is a `LoomError` with a `code` and a `message`. `error.sqlite` is SQLite's primary result code, `error.sqliteExtended` the extended one when the failing call had a connection to ask, and `error.core` a LoomCore code such as `.nullValue`.
+
+```swift
+let email = "alice@example.com"
+do {
+    try await db.exec("INSERT INTO users (email) VALUES (\(email))")
+} catch let error as LoomError where error.sqliteExtended == .constraintUnique {
+    // error.sqlite == .constraint
+    // "\(error)" == "SQLITE_CONSTRAINT_UNIQUE: UNIQUE constraint failed: users.email"
+}
+```
+
+`String(describing:)` prints the code's name and the message; `localizedDescription` is the message. LoomCore's own decode failures name the column index and the Swift type and never the stored value. The message of a SQLite error is SQLite's text: it names tables, columns and constraints, and for a few errors (a malformed FTS5 query, a bad JSON path) quotes part of a bound value.
+
 ## Requirements
 
 - Swift 6.0+
