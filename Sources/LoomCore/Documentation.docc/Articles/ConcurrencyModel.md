@@ -54,7 +54,7 @@ An interrupted **write** inside an explicit transaction makes SQLite roll the wh
 
 ``DatabaseHandle`` owns the `sqlite3*` pointer plus the prepared-statement cache. It is `~Copyable` to enforce single ownership. Cleanup happens in two ways:
 
-1. **Explicit close** — `db.close()` finalizes cached statements and closes the connection eagerly.
+1. **Explicit close** — `db.close()` shuts registered services down, finalizes cached statements and closes the connection eagerly.
 2. **`deinit`** — the handle dispatches a `Task { @DatabaseActor … }` that runs the same cleanup. Because deinit can run on any thread, the cleanup work is moved into a `Task` whose body is on ``DatabaseActor``.
 
 The cache is captured via a small reference-counted `ResourceStore` so it survives the move into the cleanup task. You should not normally see this internal structure — it just means resources are released safely without you having to think about it.

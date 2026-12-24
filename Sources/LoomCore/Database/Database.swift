@@ -87,6 +87,12 @@ public final class Database: Sendable {
   /// continues to completion — and the connection is fully released once their handles
   /// are destroyed. Only new operations throw.
   ///
+  /// Every registered service is removed and receives ``Service/shutdown()`` before the
+  /// connection closes, in unspecified order — the same teardown signal
+  /// ``shutdownService(_:)`` gives. The connection is still open at that point, but a
+  /// service should not issue statements from `shutdown()`: `close()` may be running
+  /// inside a stepper or a transaction body.
+  ///
   /// ```swift
   /// let tempURL = URL(fileURLWithPath: "/tmp/scratch.sqlite")
   /// let db = try await Database.open(url: tempURL)
@@ -94,6 +100,14 @@ public final class Database: Sendable {
   /// try await db.exec("CREATE TABLE scratch (id INTEGER PRIMARY KEY)")
   /// ```
   public func close() {
+    // Empty the registry first so a service that looks itself up from `shutdown()` finds
+    // nothing, and a second `close()` has no one left to notify.
+    let registered = services
+    services = [:]
+    for service in registered.values {
+      service.shutdown()
+    }
+
     handle.close()
     // Wake the gate so queued operations observe the closed handle instead of waiting
     // on a transaction that can no longer finish. An in-flight transaction's own scope

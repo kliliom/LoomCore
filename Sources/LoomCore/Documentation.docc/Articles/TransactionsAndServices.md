@@ -103,7 +103,9 @@ final class CacheInvalidator: Database.Service {
 let invalidator = await db.getService(CacheInvalidator.self)
 ```
 
-Services are singletons per `Database` instance and per service type. The first ``Database/getService(_:)`` call constructs the service via the inherited `init(database:)`; subsequent calls return the same instance. Use stored-property defaults (or override `init(database:)` to set them up) for any per-service state.
+Services are singletons per `Database` instance and per service type. The first ``Database/getService(_:)`` call constructs the service via the inherited `init(database:)`; subsequent calls return the same instance. Use stored-property defaults (or override `init(database:)` to set them up) for any per-service state. ``Database/service(_:)`` returns the registered instance or `nil` and never creates one.
+
+A service is removed by ``Database/shutdownService(_:)`` or by ``Database/close()``, which removes all of them. Either way it receives ``Database/Service/shutdown()`` as its final callback. `close()` may run inside a stepper or a transaction body, so `shutdown()` should not issue statements.
 
 Services receive ``Database/Service/transactionWillBegin()``, ``Database/Service/transactionDidCommit()``, and ``Database/Service/transactionDidRollback()`` **only for the outermost physical transaction**. Nested (savepoint) scopes fire no callbacks — they describe intermediate state that only becomes durable when the outer transaction commits. Implicit per-statement transactions (a bare `exec` outside a `transaction` block) do not fire service callbacks either.
 
@@ -111,7 +113,7 @@ Services receive ``Database/Service/transactionWillBegin()``, ``Database/Service
 
 Some failures roll the physical transaction back inside SQLite itself — an interrupted write (``Database/interrupt()`` or task cancellation) and `ON CONFLICT ROLLBACK` constraints both do. LoomCore detects that, skips its own now-pointless `ROLLBACK`, still notifies services via ``Database/Service/transactionDidRollback()``, and rethrows the block's error with the connection intact. From that point the body can no longer write: any further statement or nested transaction throws ``LoomCoreErrorCode/transactionScopeLost``, so catching the failed write and carrying on cannot leave rows committed one by one outside the transaction.
 
-If `ROLLBACK` itself fails on a transaction that is genuinely still open (rare — typically only a corrupt or disconnected database), LoomCore logs a warning, closes the underlying handle, and rethrows the original error from the block. Subsequent operations on the database fail with a closed-database error.
+If `ROLLBACK` itself fails on a transaction that is genuinely still open (rare — typically only a corrupt or disconnected database), LoomCore logs a warning, closes the database as ``Database/close()`` does — every registered service receives ``Database/Service/shutdown()`` — and rethrows the original error from the block. Subsequent operations on the database fail with a closed-database error.
 
 ### Transaction-control SQL is the caller's responsibility
 
@@ -151,5 +153,6 @@ Enabling WAL mode (``Database/setJournalMode(_:)``) also removes most reader/wri
 - ``TransactionKind``
 - ``Database/Service``
 - ``Database/getService(_:)``
+- ``Database/service(_:)``
 - ``Database/setBusyTimeout(milliseconds:)``
 - ``Database/interrupt()``

@@ -104,9 +104,10 @@ extension Database {
   ///   (``interrupt()`` or task cancellation) or an `ON CONFLICT ROLLBACK` constraint.
   ///   The auto-rollback case skips the machinery's own `ROLLBACK`, still fires
   ///   ``Service/transactionDidRollback()``, and leaves the connection open. A genuinely
-  ///   failed rollback of the outermost transaction closes the underlying handle before
-  ///   rethrowing; a failed savepoint rollback leaves the handle open so the outermost
-  ///   transaction can still roll everything back.
+  ///   failed rollback of the outermost transaction closes the database like ``close()``
+  ///   — services receive ``Service/shutdown()`` — before rethrowing; a failed savepoint
+  ///   rollback leaves the handle open so the outermost transaction can still roll
+  ///   everything back.
   public func transaction<T>(
     kind: TransactionKind = .deferred,
     _ block: @DatabaseActor (Database) async throws -> T
@@ -221,7 +222,9 @@ extension Database {
           signalTransactionDidRollback(to: participants)
         } catch {
           warn("Failed to rollback transaction: \(error)")
-          handle.close()
+          // `close()`, not `handle.close()`: services must learn that the connection is
+          // gone, or whatever waits on them would wait forever.
+          close()
         }
         throw error
       }

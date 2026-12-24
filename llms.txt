@@ -162,7 +162,8 @@ db.cached(_:) async            // Statement caching scope, per task tree (task-l
                                // LRU-bounded by `statementCacheCapacity` (default 128) set at open
 db.clearStatementCache()       // Finalize every idle cached statement (synchronous)
 db.lastInsertedRowID(_:) async // ROWID of the last insert performed inside the block -> Int64?
-db.close()                     // Explicit cleanup (synchronous)
+db.close()                     // Explicit cleanup (synchronous); removes every registered service
+                               // and calls its shutdown() first
 db.interrupt()                 // Abort the in-flight statement (nonisolated — callable from any
                                // thread); the aborted operation throws LoomError(.interrupt)
 db.getBusyTimeout() async      // -> Int32 ms; 0 (default) fails immediately with SQLITE_BUSY
@@ -425,6 +426,8 @@ final class CacheInvalidationService: Database.Service {
 
 // Register and use service (synchronous, but @DatabaseActor-isolated — await hops to the actor)
 let service = await db.getService(CacheInvalidationService.self)
+// Look up without creating: nil when the service is not registered
+let existing = await db.service(CacheInvalidationService.self)
 // Service receives lifecycle callbacks automatically — only for the
 // outermost physical transaction, never for nested SAVEPOINT scopes
 ```

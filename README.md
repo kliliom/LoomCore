@@ -318,6 +318,8 @@ let service = await db.getService(CacheInvalidationService.self)
 
 Services are singletons per `Database` instance and per type. Lifecycle hooks fire only for the outermost physical transaction — nested `SAVEPOINT` scopes do not trigger them. The participating set is fixed when the transaction begins; a service registered mid-transaction receives callbacks starting with the next transaction.
 
+`db.service(_:)` looks a service up without creating it. `db.close()` removes every registered service and calls its `shutdown()` before the connection closes, exactly as `db.shutdownService(_:)` does for one.
+
 ## Requirements
 
 - Swift 6.0+

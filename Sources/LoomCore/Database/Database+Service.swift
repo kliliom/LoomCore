@@ -67,10 +67,12 @@ extension Database {
     /// Override to discard tentative state captured during ``transactionWillBegin()``.
     open func transactionDidRollback() {}
 
-    /// Invoked once when ``Database/shutdownService(_:)`` removes the service.
+    /// Invoked once when the service is removed: by ``Database/shutdownService(_:)``, by
+    /// ``Database/close()``, or when a failed rollback closes the connection.
     ///
-    /// ``database`` may already be `nil` if the owning ``Database`` has been deallocated, so
-    /// avoid issuing further queries from this method.
+    /// ``database`` may already be `nil` if the owning ``Database`` has been deallocated, and
+    /// `close()` may be running inside a stepper or a transaction body, so avoid issuing
+    /// further queries from this method.
     open func shutdown() {}
   }
 
@@ -90,6 +92,23 @@ extension Database {
     }
 
     return service
+  }
+
+  /// Returns the registered service of `type`, or `nil` when none is registered.
+  ///
+  /// Unlike ``getService(_:)`` this never creates one, so it is safe to call from code that
+  /// must not register a service as a side effect — accessors, `deinit` paths, or a database
+  /// that may already be closed.
+  ///
+  /// ```swift
+  /// final class QueryCache: Database.Service { /* ... */ }
+  ///
+  /// let missing = await db.service(QueryCache.self)  // nil
+  /// let created = await db.getService(QueryCache.self)
+  /// let found = await db.service(QueryCache.self)  // same instance as `created`
+  /// ```
+  public func service<T: Service>(_ type: T.Type) -> T? {
+    services[ObjectIdentifier(type)] as? T
   }
 
   /// Removes `type` from the database after invoking its ``Service/shutdown()`` callback.

@@ -280,4 +280,89 @@ struct DatabaseServiceTests {
     // shutdown() is the service's final callback — no rollback after it.
     #expect(service.didRollbackCount == 0)
   }
+
+  @Test("service(_:) never creates a service")
+  func testServiceLookupDoesNotCreate() async throws {
+    let db = try Database.openInMemory()
+
+    #expect(db.service(TrackingService.self) == nil)
+
+    let created = db.getService(TrackingService.self)
+
+    #expect(db.service(TrackingService.self) === created)
+
+    db.shutdownService(TrackingService.self)
+
+    #expect(db.service(TrackingService.self) == nil)
+  }
+
+  @DatabaseActor
+  class CountingService: Database.Service {
+    var shutdownCount = 0
+
+    override func shutdown() {
+      shutdownCount += 1
+    }
+  }
+
+  @DatabaseActor
+  final class OtherCountingService: CountingService {}
+
+  @Test("close() shuts every service down exactly once")
+  func testCloseShutsServicesDown() async throws {
+    let db = try Database.openInMemory()
+
+    let first = db.getService(CountingService.self)
+    let second = db.getService(OtherCountingService.self)
+
+    db.close()
+
+    #expect(first.shutdownCount == 1)
+    #expect(second.shutdownCount == 1)
+    #expect(db.service(CountingService.self) == nil)
+    #expect(db.service(OtherCountingService.self) == nil)
+
+    // A second close has no one left to notify.
+    db.close()
+
+    #expect(first.shutdownCount == 1)
+    #expect(second.shutdownCount == 1)
+  }
+
+  @DatabaseActor
+  final class LookupOnShutdownService: Database.Service {
+    var foundSelfDuringShutdown: Bool?
+
+    override func shutdown() {
+      foundSelfDuringShutdown = database?.service(LookupOnShutdownService.self) != nil
+    }
+  }
+
+  @Test("close() empties the registry before it calls shutdown()")
+  func testCloseEmptiesRegistryFirst() async throws {
+    let db = try Database.openInMemory()
+
+    let service = db.getService(LookupOnShutdownService.self)
+
+    db.close()
+
+    #expect(service.foundSelfDuringShutdown == false)
+  }
+
+  @Test("DatabaseActor.assumeIsolated runs isolated code from a synchronous context")
+  func testAssumeIsolated() async throws {
+    let db = try Database.openInMemory()
+    let service = db.getService(CountingService.self)
+
+    // Not isolated as far as the compiler knows, but called on the actor.
+    let bump: @Sendable () -> Int = {
+      DatabaseActor.assumeIsolated {
+        service.shutdownCount += 1
+        return service.shutdownCount
+      }
+    }
+
+    #expect(bump() == 1)
+    #expect(DatabaseActor.assumeIsolated { db.service(CountingService.self) } === service)
+  }
 }

@@ -33,3 +33,50 @@
 @globalActor public actor DatabaseActor: GlobalActor {
   public static let shared = DatabaseActor()
 }
+
+extension DatabaseActor {
+  /// Runs `operation` as `@DatabaseActor`-isolated code from a synchronous context that is
+  /// already executing on the actor, trapping if it is not.
+  ///
+  /// The global-actor counterpart of `MainActor.assumeIsolated`. Use it where the compiler
+  /// cannot see the isolation although the code runs on the actor — a C callback SQLite
+  /// invokes from inside a statement, or a `deinit` that only ever runs there.
+  ///
+  /// ```swift
+  /// @DatabaseActor
+  /// final class Counter {
+  ///   var value = 0
+  /// }
+  ///
+  /// // Synchronous and not annotated, yet only ever called on the actor.
+  /// func bump(_ counter: Counter) {
+  ///   DatabaseActor.assumeIsolated { counter.value += 1 }
+  /// }
+  /// ```
+  ///
+  /// - Parameters:
+  ///   - operation: Work to run with `@DatabaseActor` isolation.
+  ///   - file: Source file reported when the caller is not on the actor.
+  ///   - line: Source line reported when the caller is not on the actor.
+  /// - Returns: The value `operation` returns.
+  /// - Throws: Rethrows whatever `operation` throws.
+  public static func assumeIsolated<T: Sendable>(
+    _ operation: @DatabaseActor () throws -> T,
+    file: StaticString = #fileID,
+    line: UInt = #line
+  ) rethrows -> T {
+    typealias Isolated = @DatabaseActor () throws -> T
+    typealias Unisolated = () throws -> T
+
+    shared.preconditionIsolated(file: file, line: line)
+
+    // `shared.assumeIsolated` yields an `isolated DatabaseActor` parameter, which does not
+    // satisfy `@DatabaseActor` isolation. Having just checked the executor, drop the
+    // isolation from the closure's type instead, as the standard library does for
+    // `MainActor.assumeIsolated`.
+    return try withoutActuallyEscaping(operation) { (isolated: @escaping Isolated) throws -> T in
+      let unisolated = unsafeBitCast(isolated, to: Unisolated.self)
+      return try unisolated()
+    }
+  }
+}
