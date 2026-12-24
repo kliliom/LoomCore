@@ -348,6 +348,135 @@ extension Database {
   public func setForeignKeys(_ enabled: Bool) async throws {
     try await exec("PRAGMA foreign_keys = \(enabled ? 1 : 0, mode: .raw)")
   }
+
+  /// One row of `PRAGMA foreign_key_check`: a row whose foreign key has no parent row.
+  public struct ForeignKeyCheckRow: Sendable, Hashable {
+    /// Name of the table that contains the violating row.
+    public let table: String
+
+    /// Rowid of the violating row, or `nil` for `WITHOUT ROWID` tables.
+    public let rowID: Int64?
+
+    /// Name of the table the foreign key refers to.
+    public let parent: String
+
+    /// Index of the violated constraint, the `id` of ``Database/foreignKeyList(_:)``.
+    public let foreignKeyID: Int32
+
+    /// Creates a row.
+    public init(table: String, rowID: Int64?, parent: String, foreignKeyID: Int32) {
+      self.table = table
+      self.rowID = rowID
+      self.parent = parent
+      self.foreignKeyID = foreignKeyID
+    }
+  }
+
+  /// Runs `PRAGMA foreign_key_check` for one table, or for every table when `table` is `nil`.
+  ///
+  /// The check finds violations whether or not `foreign_keys` is on, so it is the way to
+  /// validate data after work done with enforcement off, such as a table rebuild:
+  ///
+  /// ```swift
+  /// let db = try await Database.openInMemory()
+  /// let violations = try await db.foreignKeyCheck()
+  /// for violation in violations {
+  ///   print("\(violation.table) row \(violation.rowID ?? -1) has no parent in \(violation.parent)")
+  /// }
+  /// ```
+  ///
+  /// The rows come in the order SQLite reports them. The order of rows from different tables
+  /// differs between SQLite versions and is not specified.
+  ///
+  /// - Parameter table: Bare table name, bound as a value — never pre-quoted.
+  public func foreignKeyCheck(_ table: String? = nil) async throws -> [ForeignKeyCheckRow] {
+    let statement: SQLStatement
+    if let table {
+      statement = #"SELECT "table", rowid, parent, fkid FROM pragma_foreign_key_check(\#(table))"#
+    } else {
+      statement = #"SELECT "table", rowid, parent, fkid FROM pragma_foreign_key_check"#
+    }
+    return try await query(statement) { stmt, _ in
+      ForeignKeyCheckRow(
+        table: try String.column(of: stmt, at: 0),
+        rowID: try Int64?.column(of: stmt, at: 1),
+        parent: try String.column(of: stmt, at: 2),
+        foreignKeyID: try Int32.column(of: stmt, at: 3)
+      )
+    }
+  }
+}
+
+// MARK: - Versions
+
+extension Database {
+  /// Returns `PRAGMA user_version`, an integer in the database header that SQLite itself
+  /// does not use.
+  public func getUserVersion() async throws -> Int32 {
+    let result = try await query("PRAGMA user_version") { stmt, _ in
+      try Int32.column(of: stmt, at: 0)
+    }
+
+    return result.first ?? 0
+  }
+
+  /// Sets `PRAGMA user_version`. The write takes part in an open transaction.
+  ///
+  /// ```swift
+  /// let db = try await Database.openInMemory()
+  /// try await db.setUserVersion(3)
+  /// let version = try await db.getUserVersion()  // 3
+  /// ```
+  public func setUserVersion(_ version: Int32) async throws {
+    try await exec("PRAGMA user_version = \(version, mode: .raw)")
+  }
+
+  /// Returns `PRAGMA data_version`.
+  ///
+  /// The value changes when another connection commits a change to the database file, and
+  /// stays the same for this connection's own commits. Compare two readings taken on this
+  /// connection; the number means nothing across connections.
+  public func getDataVersion() async throws -> Int64 {
+    let result = try await query("PRAGMA data_version") { stmt, _ in
+      try Int64.column(of: stmt, at: 0)
+    }
+
+    return result.first ?? 0
+  }
+}
+
+// MARK: - Legacy ALTER TABLE
+
+extension Database {
+  /// Returns whether `PRAGMA legacy_alter_table` is on.
+  ///
+  /// While it is on, `ALTER TABLE … RENAME` does not rewrite references to the table in the
+  /// bodies of triggers and views, and with `foreign_keys` off it does not rewrite
+  /// `REFERENCES` clauses of other tables either. Apple's SQLite build turns it on by
+  /// default; the SQLite documentation describes the behaviour with it off.
+  public func getLegacyAlterTable() async throws -> Bool {
+    let result = try await query("PRAGMA legacy_alter_table") { stmt, _ in
+      try Int32.column(of: stmt, at: 0)
+    }
+
+    return result.first == 1
+  }
+
+  /// Turns `PRAGMA legacy_alter_table` on or off.
+  ///
+  /// The value can be changed inside a transaction and takes effect for the next statement.
+  /// It is connection state: a `ROLLBACK` does not undo it. Setting it expires every
+  /// prepared statement of the connection, also when the value does not change; each is
+  /// compiled again at its next step.
+  ///
+  /// ```swift
+  /// let db = try await Database.openInMemory()
+  /// try await db.setLegacyAlterTable(false)
+  /// // ALTER TABLE … RENAME now rewrites views, triggers and REFERENCES clauses.
+  /// ```
+  public func setLegacyAlterTable(_ enabled: Bool) async throws {
+    try await exec("PRAGMA legacy_alter_table = \(enabled ? 1 : 0, mode: .raw)")
+  }
 }
 
 // MARK: - Busy Timeout
@@ -855,8 +984,11 @@ extension Database {
     /// Column name in the current table.
     public let from: String
 
-    /// Column name in the referenced table.
-    public let to: String
+    /// Column name in the referenced table, or `nil` when the constraint was written without
+    /// a parent column list (`REFERENCES parent`), which means the parent's primary key.
+    /// For a composite key written that way every row of the constraint has `nil` here, and
+    /// ``seq`` gives the position within the parent's primary key.
+    public let to: String?
 
     /// Action on `UPDATE` (e.g. `"CASCADE"`, `"SET NULL"`, `"RESTRICT"`).
     public let onUpdate: String
@@ -872,7 +1004,7 @@ extension Database {
   ///
   /// ```swift
   /// for fk in try await db.foreignKeyList("posts") {
-  ///   print("\(fk.from) -> \(fk.table).\(fk.to)")
+  ///   print("\(fk.from) -> \(fk.table).\(fk.to ?? "<primary key>")")
   ///   print("  ON UPDATE \(fk.onUpdate)")
   ///   print("  ON DELETE \(fk.onDelete)")
   /// }
@@ -891,7 +1023,7 @@ extension Database {
         seq: try Int32.column(of: stmt, at: 1),
         table: try String.column(of: stmt, at: 2),
         from: try String.column(of: stmt, at: 3),
-        to: try String.column(of: stmt, at: 4),
+        to: try String?.column(of: stmt, at: 4),
         onUpdate: try String.column(of: stmt, at: 5),
         onDelete: try String.column(of: stmt, at: 6),
         match: try String.column(of: stmt, at: 7)

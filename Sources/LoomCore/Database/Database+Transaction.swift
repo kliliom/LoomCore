@@ -120,8 +120,14 @@ extension Database {
     let previous = activeTransactionToken
     let token = TransactionToken(parent: TransactionToken.current, depth: (previous?.depth ?? 0) + 1)
     activeTransactionToken = token
+    if previous == nil {
+      outermostTransactionToken = token
+    }
     defer {
       closeScope(token, restoring: previous)
+      if outermostTransactionToken === token {
+        outermostTransactionToken = nil
+      }
       resumeTransactionWaiters()
     }
 

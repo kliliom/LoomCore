@@ -42,6 +42,11 @@ public final class Database: Sendable {
   /// when no transaction is active. Operations gate on this — see `Database+Gate.swift`.
   var activeTransactionToken: TransactionToken?
 
+  /// Token of the depth-1 scope of the open physical transaction, or `nil` when none is
+  /// open. Every task inside any scope of the transaction has it in its token chain,
+  /// whichever task opened the innermost scope — which is what ``isInTransaction`` asks.
+  var outermostTransactionToken: TransactionToken?
+
   /// Tasks suspended on the gate, waiting for the active transaction scope to close.
   var transactionWaiters: [(id: UInt64, continuation: CheckedContinuation<Void, any Error>)] = []
 
@@ -122,6 +127,7 @@ public final class Database: Sendable {
     // on a transaction that can no longer finish. An in-flight transaction's own scope
     // close tolerates the cleared token.
     activeTransactionToken = nil
+    outermostTransactionToken = nil
     resumeTransactionWaiters()
   }
 
@@ -138,5 +144,32 @@ public final class Database: Sendable {
         + "(rowDidChange, connectionWillCommit, connectionDidRollback)."
     )
     handle.resourceStore.clearCache()
+  }
+}
+
+extension Database {
+  /// `true` when the calling task is inside a ``transaction(kind:_:)`` scope of this
+  /// database, at any nesting depth.
+  ///
+  /// A child task of the scope is inside it too, also while a sibling child holds a nested
+  /// scope; its operations then wait at the gate for that nested scope, but they are still
+  /// part of the outer transaction. A transaction held by an unrelated task does not make
+  /// this `true`; operations of the calling task wait for it at the gate as usual. A
+  /// transaction of another database does not either.
+  ///
+  /// An unstructured `Task {}` created inside the scope copies the scope's task-locals, so
+  /// it reads `true` for as long as the scope is open, although the scope does not wait for
+  /// it. Its statements run inside the transaction until then. `Task.detached` copies
+  /// nothing and reads `false`.
+  ///
+  /// ```swift
+  /// let db = try await Database.openInMemory()
+  /// let outside = await db.isInTransaction  // false
+  /// try await db.transaction { db in
+  ///   let inside = db.isInTransaction  // true
+  /// }
+  /// ```
+  public var isInTransaction: Bool {
+    outermostTransactionToken.map(TransactionToken.currentChainContains) ?? false
   }
 }

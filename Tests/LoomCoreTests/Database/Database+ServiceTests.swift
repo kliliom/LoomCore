@@ -365,4 +365,142 @@ struct DatabaseServiceTests {
     #expect(bump() == 1)
     #expect(DatabaseActor.assumeIsolated { db.service(CountingService.self) } === service)
   }
+
+  // MARK: - isInTransaction
+
+  /// Suspends until `stream` yields once.
+  nonisolated static func wait(for stream: AsyncStream<Void>) async {
+    for await _ in stream { break }
+  }
+
+  @Test("isInTransaction is true inside a transaction and a nested one, false outside")
+  func testIsInTransaction() async throws {
+    let db = try Database.openInMemory()
+    #expect(db.isInTransaction == false)
+
+    try await db.transaction { db in
+      #expect(db.isInTransaction)
+      try await db.transaction { db in
+        #expect(db.isInTransaction)
+      }
+      #expect(db.isInTransaction)
+    }
+
+    #expect(db.isInTransaction == false)
+
+    struct Abort: Error {}
+    _ = try? await db.transaction { _ in throw Abort() }
+    #expect(db.isInTransaction == false)
+  }
+
+  @Test("isInTransaction is false in an unrelated task while another task holds a transaction")
+  func testIsInTransactionInUnrelatedTask() async throws {
+    let db = try Database.openInMemory()
+
+    try await db.transaction { db in
+      // A detached task copies no task-locals: it is outside the scope throughout.
+      let detached = await Task.detached { await db.isInTransaction }.value
+      #expect(detached == false)
+      #expect(db.isInTransaction)
+    }
+  }
+
+  @Test("An unstructured Task created inside the scope reads true while the scope is open")
+  func testIsInTransactionInUnstructuredTask() async throws {
+    let db = try Database.openInMemory()
+    let (started, startedContinuation) = AsyncStream<Void>.makeStream()
+    let (closed, closedContinuation) = AsyncStream<Void>.makeStream()
+    var task: Task<(during: Bool, after: Bool), Never>?
+
+    try await db.transaction { db in
+      task = Task {
+        let during = db.isInTransaction
+        startedContinuation.yield()
+        await Self.wait(for: closed)
+        return (during, db.isInTransaction)
+      }
+      await Self.wait(for: started)
+    }
+    closedContinuation.yield()
+
+    let result = try #require(await task?.value)
+    #expect(result.during == true)
+    #expect(result.after == false)
+  }
+
+  @Test("A child task is inside the transaction while its sibling holds a nested scope")
+  func testIsInTransactionWithSiblingScope() async throws {
+    let db = try Database.openInMemory()
+    let (entered, enteredContinuation) = AsyncStream<Void>.makeStream()
+    let (release, releaseContinuation) = AsyncStream<Void>.makeStream()
+
+    try await db.transaction { db in
+      async let first: Bool = db.transaction { db in
+        enteredContinuation.yield()
+        await Self.wait(for: release)
+        return db.isInTransaction
+      }
+      async let second: Bool = { @DatabaseActor in
+        await Self.wait(for: entered)
+        // The sibling's savepoint is the active scope now; this task is still inside the
+        // outer transaction.
+        let value = db.isInTransaction
+        releaseContinuation.yield()
+        return value
+      }()
+
+      let firstValue = try await first
+      #expect(firstValue)
+      #expect(await second)
+
+      async let third = { @DatabaseActor in db.isInTransaction }()
+      async let fourth = { @DatabaseActor in db.isInTransaction }()
+      #expect(await third)
+      #expect(await fourth)
+    }
+  }
+
+  @Test("A transaction of one database does not put a task inside another database's")
+  func testIsInTransactionAcrossDatabases() async throws {
+    let a = try Database.openInMemory()
+    let b = try Database.openInMemory()
+    let (entered, enteredContinuation) = AsyncStream<Void>.makeStream()
+    let (release, releaseContinuation) = AsyncStream<Void>.makeStream()
+
+    try await a.transaction { a in
+      #expect(a.isInTransaction)
+      #expect(b.isInTransaction == false)
+
+      async let first: Bool = b.transaction { b in
+        enteredContinuation.yield()
+        await Self.wait(for: release)
+        return b.isInTransaction && a.isInTransaction
+      }
+      async let second: (Bool, Bool) = { @DatabaseActor in
+        await Self.wait(for: entered)
+        // The sibling's transaction of `b` has this scope's token as its parent; that must
+        // not make this task part of `b`'s transaction.
+        let value = (a.isInTransaction, b.isInTransaction)
+        releaseContinuation.yield()
+        return value
+      }()
+
+      let firstValue = try await first
+      #expect(firstValue)
+      let (inA, inB) = await second
+      #expect(inA)
+      #expect(inB == false)
+    }
+  }
+
+  @Test("close() inside a transaction ends isInTransaction")
+  func testIsInTransactionAfterClose() async throws {
+    let db = try Database.openInMemory()
+
+    _ = try? await db.transaction { db in
+      db.close()
+      #expect(db.isInTransaction == false)
+    }
+    #expect(db.isInTransaction == false)
+  }
 }

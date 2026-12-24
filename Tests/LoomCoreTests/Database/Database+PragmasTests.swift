@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import Testing
 
 @testable import LoomCore
@@ -653,5 +654,212 @@ class DatabasePragmasTests {
 
     #expect(try await db.setBusyTimeout(milliseconds: 0) == 0)
     #expect(try await db.getBusyTimeout() == 0)
+  }
+
+  // MARK: - user_version, data_version
+
+  @Test("user_version round-trips and takes part in a transaction")
+  func testUserVersion() async throws {
+    #expect(try await db.getUserVersion() == 0)
+
+    try await db.setUserVersion(7)
+    #expect(try await db.getUserVersion() == 7)
+
+    struct Abort: Error {}
+    await #expect(throws: Abort.self) {
+      try await self.db.transaction { db in
+        try await db.setUserVersion(8)
+        throw Abort()
+      }
+    }
+    #expect(try await db.getUserVersion() == 7)
+
+    try await db.setUserVersion(.max)
+    #expect(try await db.getUserVersion() == .max)
+  }
+
+  @Test("data_version changes only when another connection commits")
+  func testDataVersion() async throws {
+    try await db.exec("CREATE TABLE t (x INTEGER)")
+    let initial = try await db.getDataVersion()
+
+    try await db.exec("INSERT INTO t (x) VALUES (1)")
+    #expect(try await db.getDataVersion() == initial)
+
+    let other = try Database.open(url: url)
+    defer { other.close() }
+    try await other.exec("INSERT INTO t (x) VALUES (2)")
+
+    #expect(try await db.getDataVersion() != initial)
+  }
+
+  // MARK: - foreign_key_check
+
+  @Test("foreignKeyCheck reports orphans for all tables and for one table")
+  func testForeignKeyCheck() async throws {
+    try await db.setForeignKeys(false)
+    try await db.execScript(
+      """
+      CREATE TABLE parent (id INTEGER PRIMARY KEY);
+      CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent (id));
+      CREATE TABLE "odd ""name" (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent (id));
+      CREATE TABLE keyed (code TEXT PRIMARY KEY, parent_id INTEGER REFERENCES parent (id)) WITHOUT ROWID;
+      INSERT INTO parent (id) VALUES (1);
+      INSERT INTO child (id, parent_id) VALUES (10, 1), (11, 404);
+      INSERT INTO "odd ""name" (id, parent_id) VALUES (20, 405);
+      INSERT INTO keyed (code, parent_id) VALUES ('k', 406);
+      """
+    )
+
+    let child = Database.ForeignKeyCheckRow(table: "child", rowID: 11, parent: "parent", foreignKeyID: 0)
+    let odd = Database.ForeignKeyCheckRow(table: #"odd "name"#, rowID: 20, parent: "parent", foreignKeyID: 0)
+    let keyed = Database.ForeignKeyCheckRow(table: "keyed", rowID: nil, parent: "parent", foreignKeyID: 0)
+
+    // The order across tables differs between SQLite versions.
+    #expect(Set(try await db.foreignKeyCheck()) == [child, odd, keyed])
+    #expect(try await db.foreignKeyCheck("child") == [child])
+    #expect(try await db.foreignKeyCheck(#"odd "name"#) == [odd])
+    #expect(try await db.foreignKeyCheck("keyed") == [keyed])
+    #expect(try await db.foreignKeyCheck("parent") == [])
+  }
+
+  @Test("foreignKeyCheck is empty for consistent data")
+  func testForeignKeyCheckClean() async throws {
+    try await db.exec("CREATE TABLE parent (id INTEGER PRIMARY KEY)")
+    try await db.exec("CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent (id))")
+    try await db.exec("INSERT INTO parent (id) VALUES (1)")
+    try await db.exec("INSERT INTO child (id, parent_id) VALUES (10, 1), (11, NULL)")
+
+    #expect(try await db.foreignKeyCheck() == [])
+  }
+
+  // MARK: - foreign_key_list without a parent column list
+
+  @Test("foreignKeyList returns a nil parent column for REFERENCES without a column list")
+  func testForeignKeyListWithoutParentColumns() async throws {
+    try await db.execScript(
+      """
+      CREATE TABLE parent (a INTEGER, b INTEGER, PRIMARY KEY (a, b));
+      CREATE TABLE single (id INTEGER PRIMARY KEY);
+      CREATE TABLE child (
+        x INTEGER,
+        y INTEGER,
+        s INTEGER REFERENCES single,
+        named INTEGER REFERENCES single (id),
+        FOREIGN KEY (x, y) REFERENCES parent
+      );
+      """
+    )
+
+    let keys = try await db.foreignKeyList("child")
+
+    let toSingle = keys.filter { $0.table == "single" }
+    #expect(Set(toSingle.map(\.to)) == [nil, "id"])
+    #expect(toSingle.first { $0.from == "s" }?.to == nil)
+    #expect(toSingle.first { $0.from == "named" }?.to == "id")
+
+    let composite = keys.filter { $0.table == "parent" }.sorted { $0.seq < $1.seq }
+    #expect(composite.map(\.from) == ["x", "y"])
+    #expect(composite.map(\.to) == [nil, nil])
+    #expect(composite.map(\.seq) == [0, 1])
+  }
+
+  // MARK: - legacy_alter_table
+
+  @Test("legacy_alter_table round-trips, also inside a transaction, and survives a rollback")
+  func testLegacyAlterTableRoundTrip() async throws {
+    try await db.setLegacyAlterTable(true)
+    #expect(try await db.getLegacyAlterTable() == true)
+    try await db.setLegacyAlterTable(false)
+    #expect(try await db.getLegacyAlterTable() == false)
+
+    struct Abort: Error {}
+    await #expect(throws: Abort.self) {
+      try await self.db.transaction { db in
+        try await db.setLegacyAlterTable(true)
+        #expect(try await db.getLegacyAlterTable() == true)
+        throw Abort()
+      }
+    }
+    // Connection state, not database state: the rollback does not undo it.
+    #expect(try await db.getLegacyAlterTable() == true)
+  }
+
+  /// The schema objects that can refer to a renamed table, as `name → sql`.
+  private func renameFixture(legacy: Bool) async throws -> [String: String] {
+    try await db.setForeignKeys(false)
+    try await db.execScript(
+      """
+      CREATE TABLE parent (id INTEGER PRIMARY KEY, name TEXT);
+      CREATE INDEX parent_name ON parent (name);
+      CREATE TABLE child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES parent (id));
+      CREATE TABLE log (id INTEGER PRIMARY KEY, n INTEGER);
+      CREATE VIEW parent_names AS SELECT name FROM parent;
+      CREATE TRIGGER log_insert AFTER INSERT ON log BEGIN UPDATE parent SET name = 'x' WHERE id = NEW.n; END;
+      CREATE TRIGGER parent_insert AFTER INSERT ON parent BEGIN INSERT INTO log (n) VALUES (NEW.id); END;
+      """
+    )
+    try await db.setLegacyAlterTable(legacy)
+
+    try await db.exec("ALTER TABLE parent RENAME TO owner")
+
+    let rows = try await db.query("SELECT name, sql FROM sqlite_schema WHERE sql IS NOT NULL") { stmt, _ in
+      (try String.column(of: stmt, at: 0), try String.column(of: stmt, at: 1))
+    }
+    return Dictionary(uniqueKeysWithValues: rows)
+  }
+
+  @Test("With legacy_alter_table off, a rename rewrites REFERENCES, view bodies and trigger bodies")
+  func testRenameWithLegacyOff() async throws {
+    let schema = try await renameFixture(legacy: false)
+
+    #expect(schema["child"]?.contains(#"REFERENCES "owner""#) == true)
+    #expect(schema["parent_names"]?.contains(#"FROM "owner""#) == true)
+    #expect(schema["log_insert"]?.contains(#"UPDATE "owner""#) == true)
+
+    // The renamed table's own index and trigger follow it in either mode.
+    #expect(schema["parent_name"]?.contains(#"ON "owner""#) == true)
+    #expect(schema["parent_insert"]?.contains(#"ON "owner""#) == true)
+  }
+
+  @Test("With legacy_alter_table on and foreign_keys off, a rename rewrites none of the three")
+  func testRenameWithLegacyOn() async throws {
+    let schema = try await renameFixture(legacy: true)
+
+    #expect(schema["child"]?.contains("REFERENCES parent (id)") == true)
+    #expect(schema["parent_names"]?.contains("FROM parent") == true)
+    #expect(schema["log_insert"]?.contains("UPDATE parent") == true)
+
+    #expect(schema["parent_name"]?.contains(#"ON "owner""#) == true)
+    #expect(schema["parent_insert"]?.contains(#"ON "owner""#) == true)
+  }
+
+  @Test("setLegacyAlterTable expires prepared statements, also when the value does not change")
+  func testLegacyAlterTableExpiresStatements() async throws {
+    try await db.exec("CREATE TABLE t (x INTEGER)")
+    let current = try await db.getLegacyAlterTable()
+
+    var statement: OpaquePointer?
+    try await db.directAccess { ptr in
+      #expect(sqlite3_prepare_v2(ptr, "SELECT x FROM t", -1, &statement, nil) == SQLITE_OK)
+      #expect(sqlite3_step(statement) == SQLITE_DONE)
+      #expect(sqlite3_reset(statement) == SQLITE_OK)
+      #expect(sqlite3_stmt_status(statement, SQLITE_STMTSTATUS_REPREPARE, 0) == 0)
+    }
+    defer { sqlite3_finalize(statement) }
+
+    try await db.setLegacyAlterTable(current)
+    try await db.directAccess { _ in
+      #expect(sqlite3_step(statement) == SQLITE_DONE)
+      #expect(sqlite3_reset(statement) == SQLITE_OK)
+      #expect(sqlite3_stmt_status(statement, SQLITE_STMTSTATUS_REPREPARE, 0) == 1)
+    }
+
+    try await db.setLegacyAlterTable(!current)
+    try await db.directAccess { _ in
+      #expect(sqlite3_step(statement) == SQLITE_DONE)
+      #expect(sqlite3_reset(statement) == SQLITE_OK)
+      #expect(sqlite3_stmt_status(statement, SQLITE_STMTSTATUS_REPREPARE, 0) == 2)
+    }
   }
 }

@@ -156,6 +156,14 @@ resolved case-insensitively); `nil` or `""` checkpoints every attached database,
 `sqlite3_wal_checkpoint_v2`. Introspection helpers (`tableInfo`, `tableList`, `indexList`,
 `indexInfo`, `foreignKeyList`) bind bare names as values — never pre-quote identifiers;
 `tableList(schema:)` matches the schema name case-insensitively.
+`ForeignKeyInfo.to` is `String?`: `nil` for `REFERENCES parent` written without a column list
+(the parent's primary key).
+
+`legacy_alter_table` is ON by default in Apple's SQLite build, unlike upstream. While it is on,
+`ALTER TABLE … RENAME TO` does not rewrite the bodies of views and triggers that name the table,
+and with `foreign_keys` off not the `REFERENCES` clauses of other tables either. Call
+`setLegacyAlterTable(false)` before a rename that must update them. It is connection state (a
+`ROLLBACK` does not undo it) and may be changed inside a transaction.
 
 **Other methods:**
 ```text
@@ -174,6 +182,16 @@ db.close()                     // Explicit cleanup (synchronous); removes every 
                                // and calls its shutdown() first
 db.interrupt()                 // Abort the in-flight statement (nonisolated — callable from any
                                // thread); the aborted operation throws LoomError(.interrupt)
+db.isInTransaction             // true when the calling task is inside a transaction { } scope of
+                               // this database at any depth (synchronous); false for an unrelated
+                               // task that only waits at the gate, and for Task.detached
+db.getUserVersion() async      // PRAGMA user_version -> Int32; setUserVersion(_:) writes it
+                               // (transactional)
+db.getDataVersion() async      // PRAGMA data_version -> Int64; changes when ANOTHER connection commits
+db.foreignKeyCheck(_:) async   // PRAGMA foreign_key_check for one table or all (nil) ->
+                               // [ForeignKeyCheckRow(table, rowID?, parent, foreignKeyID)]; works with
+                               // foreign_keys off; row order across tables is unspecified
+db.getLegacyAlterTable() async // PRAGMA legacy_alter_table -> Bool; setLegacyAlterTable(_:) sets it
 db.getBusyTimeout() async      // -> Int32 ms; 0 (default) fails immediately with SQLITE_BUSY
 db.setBusyTimeout(milliseconds:) async  // Retry locks inside sqlite3_step for up to N ms; the wait
                                // holds the global DatabaseActor, so keep timeouts modest
