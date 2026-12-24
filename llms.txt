@@ -134,8 +134,10 @@ statement produces (`RETURNING`, row-returning `PRAGMA`s).
 
 `execScript(_:)` throws `LoomCoreErrorCode.invalidScript` when a script statement contains a
 parameter placeholder, the script contains an embedded NUL byte, the script leaves a transaction
-open at the end (balanced `BEGIN … COMMIT` — `sqlite3 .dump` output — is fine), or a script
-statement commits/rolls back the enclosing `transaction { }`. A script-managed transaction
+open at the end (balanced `BEGIN … COMMIT` — `sqlite3 .dump` output — is fine), or the script
+contains `COMMIT`, `END` or `ROLLBACK` inside a `transaction { }` — that statement is refused
+before it runs, so the enclosing transaction is intact and rolls back with the error
+(`SAVEPOINT`, `RELEASE` and `ROLLBACK TO` are allowed). A script-managed transaction
 fires no `Service` lifecycle hooks.
 
 `transaction { }` throws `LoomCoreErrorCode.transactionScopeLost` in place of its

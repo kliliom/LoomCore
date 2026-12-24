@@ -303,23 +303,105 @@ struct DatabaseExecTests {
     }
   }
 
-  @Test("Script COMMIT inside transaction() is rejected")
-  func testExecScriptCommitInsideTransactionRejected() async throws {
+  @DatabaseActor
+  final class ScriptGuardObserver: Database.Service {
+    var commits = 0
+    var rollbacks = 0
+
+    override func transactionDidCommit() { commits += 1 }
+    override func transactionDidRollback() { rollbacks += 1 }
+  }
+
+  @DatabaseActor
+  final class ScriptGuardTracker: Database.Service {
+    override class var usesChangeTracking: Bool { true }
+  }
+
+  @Test(
+    "A script that would end the enclosing transaction is refused before the statement runs",
+    arguments: ["COMMIT", "END", "ROLLBACK", "commit transaction", "ROLLBACK TRANSACTION"],
+    [false, true]
+  )
+  func testExecScriptCannotEndEnclosingTransaction(statement: String, tracking: Bool) async throws {
+    let db = try Database.openInMemory()
+    try await db.exec("CREATE TABLE t (x INTEGER)")
+    let observer = db.getService(ScriptGuardObserver.self)
+    if tracking {
+      _ = db.getService(ScriptGuardTracker.self)
+    }
+
+    await #expect {
+      try await db.transaction { db in
+        try await db.exec("INSERT INTO t VALUES (1)")
+        do {
+          try await db.execScript("INSERT INTO t VALUES (2); \(statement); INSERT INTO t VALUES (3);")
+        } catch {
+          // The transaction is still open: the statement was refused, not executed.
+          #expect(db.isChangeTrackingInstalled == tracking)
+          let rows = try await db.query("SELECT x FROM t ORDER BY x") { stmt, _ in
+            try Int.column(of: stmt, at: 0)
+          }
+          #expect(rows == [1, 2])
+          throw error
+        }
+      }
+    } throws: { error in
+      (error as? LoomError)?.core == .invalidScript
+    }
+
+    // The enclosing transaction rolled back cleanly and the connection is usable.
+    #expect(observer.rollbacks == 1)
+    #expect(observer.commits == 0)
+    let rows = try await db.query("SELECT COUNT(*) FROM t") { stmt, _ in
+      try Int.column(of: stmt, at: 0)
+    }
+    #expect(rows == [0])
+  }
+
+  @Test("Savepoint statements in a script inside a transaction pass", arguments: [false, true])
+  func testExecScriptSavepointsInsideTransaction(tracking: Bool) async throws {
+    let db = try Database.openInMemory()
+    try await db.exec("CREATE TABLE t (x INTEGER)")
+    if tracking {
+      _ = db.getService(ScriptGuardTracker.self)
+    }
+
+    try await db.transaction { db in
+      try await db.execScript(
+        """
+        INSERT INTO t VALUES (1);
+        SAVEPOINT sp;
+        INSERT INTO t VALUES (2);
+        ROLLBACK TO sp;
+        RELEASE sp;
+        INSERT INTO t VALUES (3);
+        """
+      )
+    }
+
+    let rows = try await db.query("SELECT x FROM t ORDER BY x") { stmt, _ in
+      try Int.column(of: stmt, at: 0)
+    }
+    #expect(rows == [1, 3])
+  }
+
+  @Test("The script guard is gone after the script")
+  func testExecScriptGuardIsScoped() async throws {
     let db = try Database.openInMemory()
     try await db.exec("CREATE TABLE t (x INTEGER)")
 
-    // The COMMIT ends the transaction the machinery owns; the script throws at that
-    // statement, before anything after it can run outside the transaction. The failed
-    // machinery rollback then closes the handle (documented behavior).
-    do {
-      try await db.transaction { db in
-        try await db.exec("INSERT INTO t VALUES (1)")
-        try await db.execScript("COMMIT; INSERT INTO t VALUES (2);")
-      }
-      Issue.record("Expected an invalidScript error")
-    } catch let error as LoomError {
-      #expect(error.core == .invalidScript)
+    try await db.transaction { db in
+      try await db.execScript("INSERT INTO t VALUES (1);")
     }
+    // Outside a transaction a balanced script still manages its own.
+    try await db.execScript("BEGIN; INSERT INTO t VALUES (2); COMMIT;")
+    // And DELETE keeps the truncate optimisation: no authorizer is left behind.
+    #expect(db.isChangeTrackingInstalled == false)
+
+    let rows = try await db.query("SELECT x FROM t ORDER BY x") { stmt, _ in
+      try Int.column(of: stmt, at: 0)
+    }
+    #expect(rows == [1, 2])
   }
 
   @Test("Script statement with a parameter placeholder is rejected")

@@ -95,6 +95,10 @@ extension DatabaseHandle {
     // `SQLITE_DELETE` that follows a drop names the same object and must not be ignored.
     var rememberedDropName: String?
 
+    // Set while `execScript` runs inside a transaction scope: the authorizer then denies
+    // `COMMIT` and `ROLLBACK`, so a script cannot end the enclosing transaction.
+    var isGuardingScript = false
+
     // Reads the authorizer attributes to the statement being compiled or executed.
     var attribution: RegionAttribution?
 
