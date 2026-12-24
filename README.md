@@ -75,6 +75,9 @@ let db = try await Database.openInMemory()
 // File-based
 let url = URL(fileURLWithPath: "/path/to/database.sqlite")
 let fileDB = try await Database.open(url: url)
+
+// Read-only: the file must exist, and writes fail with SQLITE_READONLY
+let reader = try await Database.open(url: url, readOnly: true)
 ```
 
 ## Queries

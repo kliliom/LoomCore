@@ -182,4 +182,25 @@ struct ExtendedResultCodeTests {
       #expect(error.message == "unable to open database file")
     }
   }
+
+  @Test("A read-only open of a directory or of a missing file throws cantOpen with the extended code")
+  func testReadOnlyOpenFailures() async throws {
+    let directory = FileManager.default.temporaryDirectory.appending(path: "loomcore-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let missing = directory.appending(path: "missing.sqlite")
+
+    for url in [directory, missing] {
+      do {
+        _ = try Database.open(url: url, readOnly: true)
+        Issue.record("Expected the open of \(url.lastPathComponent) to fail")
+      } catch let error as LoomError {
+        #expect(error.sqlite == .cantOpen)
+        #expect(error.sqliteExtended != nil)
+        #expect(error.sqliteExtended?.primary == .cantOpen)
+      }
+    }
+    // A read-only open creates nothing.
+    #expect(!FileManager.default.fileExists(atPath: missing.path(percentEncoded: false)))
+  }
 }
