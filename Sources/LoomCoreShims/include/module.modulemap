@@ -1,0 +1,7 @@
+// Written by hand, not left to SwiftPM: .bin/doc-check and .bin/compile-fixtures compile
+// Swift files outside the package build and find this module through
+// `-I Sources/LoomCoreShims/include`.
+module LoomCoreShims {
+  header "LoomCoreShims.h"
+  export *
+}

@@ -21,8 +21,15 @@ let package = Package(
         ),
     ],
     targets: [
+        // `sqlite3_db_config` is variadic, which Swift cannot import. This target wraps the
+        // one call shape LoomCore needs. It is not a product.
         .target(
-            name: "LoomCore"
+            name: "LoomCoreShims",
+            linkerSettings: [.linkedLibrary("sqlite3")]
+        ),
+        .target(
+            name: "LoomCore",
+            dependencies: ["LoomCoreShims"]
         ),
         .testTarget(
             name: "LoomCoreTests",

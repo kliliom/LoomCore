@@ -80,6 +80,9 @@ struct Typecheck {
       "swiftc", "-typecheck", "-parse-as-library", "-swift-version", "6",
       "-target", config.target,
       "-I", config.modules,
+      // LoomCore.swiftmodule records its dependency on the C module LoomCoreShims; the
+      // hand-written module map in this directory is how the compiler finds it here.
+      "-I", "Sources/LoomCoreShims/include",
       "-module-cache-path", "\(config.scratch)/module-cache",
     ]
     if suppressWarnings { arguments.append("-suppress-warnings") }

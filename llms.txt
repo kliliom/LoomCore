@@ -172,6 +172,15 @@ and with `foreign_keys` off not the `REFERENCES` clauses of other tables either.
 `setLegacyAlterTable(false)` before a rename that must update them. It is connection state (a
 `ROLLBACK` does not undo it) and may be changed inside a transaction.
 
+Double-quoted string literals are ON by default in SQLite and in Apple's build: a double-quoted
+token that matches no column — `lower("nmae")` for a misspelled `"name"` — silently becomes the
+text `'nmae'` instead of an error. `setDoubleQuotedStringLiterals(dml: false, ddl: false)` turns
+that off (`SQLITE_DBCONFIG_DQS_DML` / `_DDL`), so such a statement fails to prepare with
+`no such column`; quoted names that do name something are unaffected. Set it right after `open`:
+changing a flag expires the connection's prepared statements, and a cached statement that relied
+on the old reading fails at its next execution. `getDoubleQuotedStringLiterals()` returns
+`(dml: Bool, ddl: Bool)`.
+
 **Other methods:**
 ```text
 // Atomic block; body may suspend; nested calls open SAVEPOINT scopes
@@ -202,6 +211,7 @@ db.foreignKeyCheck(_:) async   // PRAGMA foreign_key_check for one table or all 
                                // [ForeignKeyCheckRow(table, rowID?, parent, foreignKeyID)]; works with
                                // foreign_keys off; row order across tables is unspecified
 db.getLegacyAlterTable() async // PRAGMA legacy_alter_table -> Bool; setLegacyAlterTable(_:) sets it
+db.getDoubleQuotedStringLiterals() async  // -> (dml: Bool, ddl: Bool); setDoubleQuotedStringLiterals(dml:ddl:)
 db.getBusyTimeout() async      // -> Int32 ms as stored by setBusyTimeout; 0 (default) fails
                                // immediately with SQLITE_BUSY
 db.setBusyTimeout(milliseconds:) async  // Retry locks inside sqlite3_step for up to N ms; the wait
@@ -497,6 +507,8 @@ let existing = await db.service(CacheInvalidationService.self)
 ### Essential API documentation
 
 - `Sources/LoomCore/Database/Database.swift` — Core `Database` class definition, resource management, actor isolation
+- `Sources/LoomCore/Database/Database+Configuration.swift` — `getDoubleQuotedStringLiterals()` / `setDoubleQuotedStringLiterals(dml:ddl:)` through `sqlite3_db_config`
+- `Sources/LoomCoreShims/include/LoomCoreShims.h` — the internal C target: one wrapper for the variadic `sqlite3_db_config`, which Swift cannot import
 - `Sources/LoomCore/Database/Database+Open.swift` — `Database.open(url:statementCacheCapacity:)` / `Database.open(url:readOnly:statementCacheCapacity:)` / `Database.openInMemory(statementCacheCapacity:)` factory methods, `isReadOnly`
 - `Sources/LoomCore/Database/Database+Query.swift` — All query method variants, parameter binding patterns, stepper closures, early termination
 - `Sources/LoomCore/Database/Database+Exec.swift` — Exec methods for write operations (INSERT, UPDATE, DELETE, DDL), `execScript(_:)`
