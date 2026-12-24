@@ -52,6 +52,7 @@ extension Database {
     try ensureTransactionIntact()
     let stmt = try prepare(sql: statement)
     try binder(stmt)
+    recordExecution(of: statement)
 
     // Requiring SQLITE_DONE on the first step would report a failure after a RETURNING
     // statement's write had already been applied.
@@ -68,6 +69,7 @@ extension Database {
   /// statement cache without ever hitting.
   func execCore(raw statement: String, cacheable: Bool = true) throws {
     let stmt = try prepare(sql: statement, cacheable: cacheable)
+    recordExecution(of: statement)
     try check(sqlite3_step(stmt.stmtPtr), db: stmt.dbPtr, is: SQLITE_DONE)
   }
 }
@@ -272,6 +274,7 @@ extension Database {
           // A nil statement means SQLite consumed the rest as whitespace or comments.
           guard let ptr else { break }
           defer { sqlite3_finalize(ptr) }
+          handle.resourceStore.statistics.prepares += 1
 
           // An unbound placeholder would silently evaluate as NULL — reject it instead.
           guard sqlite3_bind_parameter_count(ptr) == 0 else {
@@ -281,6 +284,10 @@ extension Database {
                 "Script statements cannot take bound parameters; an unbound placeholder would silently bind NULL."
             )
           }
+
+          // SQLite reports the script's text from the end of the previous statement up to
+          // and including this statement's `;`.
+          recordExecution(of: sqlite3_sql(ptr).map { String(cString: $0) } ?? "")
 
           var code = sqlite3_step(ptr)
           while code == SQLITE_ROW {
@@ -325,6 +332,7 @@ extension Database {
   /// recovery belongs to the transaction machinery.
   private func rollBackOpenScriptTransaction(_ dbPtr: OpaquePointer, wasAutocommit: Bool) {
     guard wasAutocommit, sqlite3_get_autocommit(dbPtr) == 0 else { return }
+    recordExecution(of: "ROLLBACK")
     if sqlite3_exec(dbPtr, "ROLLBACK", nil, nil, nil) != SQLITE_OK {
       warn("Failed to roll back a transaction left open by a script: \(String(cString: sqlite3_errmsg(dbPtr)))")
     }

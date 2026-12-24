@@ -70,6 +70,7 @@ extension Database {
     try ensureTransactionIntact()
     let stmt = try prepare(sql: statement)
     try binder(stmt)
+    recordExecution(of: statement)
 
     var rows = [R]()
     var code = try check(sqlite3_step(stmt.stmtPtr), db: stmt.dbPtr, in: SQLITE_ROW, SQLITE_DONE)

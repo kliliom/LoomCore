@@ -90,6 +90,7 @@ extension Database {
     // through the public API (operations run to completion synchronously once
     // past the gate), so the checkout guard is defense in depth.
     if useCache, let stmtPtr = store.cachedStatement(for: sql), store.checkOut(stmtPtr) {
+      store.statistics.cacheHits += 1
       return StatementHandle(dbPtr: dbPtr, stmtPtr: stmtPtr, freeOnDeinit: false, store: store)
     }
 
@@ -136,6 +137,12 @@ extension Database {
 
     guard let ptr else {
       throw LoomError.core(.unexpectedState, message: "sqlite3_prepare_v3() did not return a statement pointer.")
+    }
+
+    // A statement compiled for the caller. LoomCore's own transaction statements are the
+    // only ones passed with `cacheable: false`, and they are not counted.
+    if cacheable {
+      store.statistics.prepares += 1
     }
 
     // Cache the fresh statement only when the slot is free. When caching is on

@@ -163,6 +163,9 @@ db.cached(_:) async            // Statement caching scope, per task tree (task-l
                                // LRU-bounded by `statementCacheCapacity` (default 128) set at open
 db.clearStatementCache()       // Finalize every idle cached statement (synchronous)
 db.lastInsertedRowID(_:) async // ROWID of the last insert performed inside the block -> Int64?
+db.statementStatistics         // -> StatementStatistics(prepares, cacheHits, cacheEvictions), synchronous;
+                               // LoomCore's own BEGIN/COMMIT/SAVEPOINT statements are not counted
+db.resetStatementStatistics()  // Zero the counters (synchronous)
 db.close()                     // Explicit cleanup (synchronous); removes every registered service
                                // and calls its shutdown() first
 db.interrupt()                 // Abort the in-flight statement (nonisolated — callable from any
@@ -493,6 +496,7 @@ let existing = await db.service(CacheInvalidationService.self)
 ### Advanced features
 
 - `Sources/LoomCore/Database/Database+Service.swift` — Service base class, transaction lifecycle hooks, singleton-per-type pattern
+- `Sources/LoomCore/Database/Database+Statistics.swift` — `StatementStatistics`, and the test-support SPI `recordingExecutedSQL(allTasks:_:)` (`@_spi(Testing) import LoomCore`), which returns the SQL text of every statement stepped in a scope
 - `Sources/LoomCore/Database/Database+Hooks.swift` — `RowChange`, the update/commit/rollback hooks behind `usesChangeTracking`, `isChangeTrackingInstalled`
 - `Sources/LoomCore/Database/Database+Cached.swift` — Statement caching scope, enabled per task tree via a task-local
 - `Sources/LoomCore/Database/Database+Pragmas.swift` — PRAGMA helpers for common SQLite configuration

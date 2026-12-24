@@ -84,6 +84,13 @@ extension DatabaseHandle {
     // `Database/clearStatementCache()` assert that this is clear.
     var isDispatchingHook = false
 
+    // Counters behind `Database/statementStatistics`.
+    var statistics = Database.StatementStatistics()
+
+    // The open `recordingExecutedSQL(allTasks: true)` scope, which sees every task and so
+    // cannot live in a task-local.
+    var allTasksRecorder: ExecutedSQLRecorder?
+
     init(dbPtr: OpaquePointer, capacity: Int) {
       precondition(capacity > 0, "Statement cache capacity must be positive")
       self.interruptor = Interruptor(dbPtr: dbPtr)
@@ -148,6 +155,7 @@ extension DatabaseHandle {
       }
       guard let victim, let entry = statementCache.removeValue(forKey: victim.key) else { return }
       sqlite3_finalize(entry.ptr)
+      statistics.cacheEvictions += 1
     }
 
     // Checked-out entries stay cached and remain reusable once their handles
