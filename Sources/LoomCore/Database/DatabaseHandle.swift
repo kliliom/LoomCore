@@ -71,6 +71,19 @@ extension DatabaseHandle {
     // cleanup `Task` can invalidate it right before closing the connection.
     nonisolated let interruptor: Interruptor
 
+    // Context object of the connection hooks. It lives here, not on `Database`, because
+    // this store outlives the connection: SQLite's unretained pointer to it stays valid
+    // on every teardown path, including a `deinit` that runs after the `Database` is gone.
+    let hookContext = HookContext()
+
+    // Whether the update, commit and rollback hooks are installed on the connection.
+    var isChangeTrackingInstalled = false
+
+    // Set while a connection hook is calling into services. SQLite forbids touching the
+    // connection from inside its hooks, so `Database/close()` and
+    // `Database/clearStatementCache()` assert that this is clear.
+    var isDispatchingHook = false
+
     init(dbPtr: OpaquePointer, capacity: Int) {
       precondition(capacity > 0, "Statement cache capacity must be positive")
       self.interruptor = Interruptor(dbPtr: dbPtr)
@@ -169,6 +182,10 @@ extension DatabaseHandle {
         // connection while sqlite3_interrupt runs on it, and the Interruptor's
         // lock makes this ordering exclusive against in-flight interrupts.
         interruptor.invalidate()
+        // Closing a connection with an open transaction rolls it back, which would fire
+        // the rollback hook in the middle of teardown. This is the one place every close
+        // path goes through, so the hooks come off here.
+        uninstallHooks(from: dbPtr)
         let rc = sqlite3_close_v2(dbPtr)
         if rc != SQLITE_OK {
           let message = String(cString: sqlite3_errstr(rc))

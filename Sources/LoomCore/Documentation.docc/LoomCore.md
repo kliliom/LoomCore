@@ -48,6 +48,7 @@ Concept-level explanations of how LoomCore is put together.
 - <doc:QueryingJSON>
 - <doc:FullTextSearch>
 - <doc:TransactionsAndServices>
+- <doc:ChangeHooksAndReadRegions>
 
 ### Database
 

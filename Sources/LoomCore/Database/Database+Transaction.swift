@@ -86,8 +86,10 @@ extension Database {
   /// Calling `transaction` from inside an active transaction opens a `SAVEPOINT` scope:
   /// the nested block's work is released into the enclosing transaction when it returns
   /// normally, and rolled back to the savepoint — leaving the enclosing transaction's
-  /// work intact — when it throws. Nested scopes fire no service callbacks (those describe
-  /// the physical transaction), and `kind` is ignored because savepoints have no locking
+  /// work intact — when it throws. Nested scopes fire none of the transaction callbacks
+  /// (those describe the physical transaction); they fire ``Service/savepointDidBegin(depth:)``
+  /// and then ``Service/savepointDidRelease(depth:)`` or
+  /// ``Service/savepointDidRollback(depth:)``. `kind` is ignored because savepoints have no locking
   /// mode. Everything, savepoints included, becomes durable only when the outermost
   /// transaction commits.
   ///
@@ -246,6 +248,7 @@ extension Database {
     let name = "loom_sp_\(nextSavepointID)"
 
     try execCore(raw: "SAVEPOINT \(name)", cacheable: false)
+    signalSavepointDidBegin(depth: token.depth)
 
     return try await TransactionToken.$current.withValue(token) {
       do {
@@ -269,6 +272,7 @@ extension Database {
           )
         }
         try execCore(raw: "RELEASE SAVEPOINT \(name)", cacheable: false)
+        signalSavepointDidRelease(depth: token.depth)
         return result
       } catch {
         guard ownsScope(token) else {
@@ -286,6 +290,7 @@ extension Database {
             // ROLLBACK TO undoes the work but keeps the savepoint on the stack;
             // RELEASE closes the scope.
             try execCore(raw: "ROLLBACK TO SAVEPOINT \(name)", cacheable: false)
+            signalSavepointDidRollback(depth: token.depth)
             try execCore(raw: "RELEASE SAVEPOINT \(name)", cacheable: false)
           }
         } catch {

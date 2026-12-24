@@ -70,6 +70,7 @@ public final class Database: Sendable {
   init(handle: consuming DatabaseHandle) {
     self.interruptor = handle.resourceStore.interruptor
     self.handle = handle
+    self.handle.resourceStore.hookContext.database = self
   }
 
   /// Closes the SQLite connection and finalizes every cached prepared statement.
@@ -89,7 +90,10 @@ public final class Database: Sendable {
   ///
   /// Every registered service is removed and receives ``Service/shutdown()`` before the
   /// connection closes, in unspecified order — the same teardown signal
-  /// ``shutdownService(_:)`` gives. The connection is still open at that point, but a
+  /// ``shutdownService(_:)`` gives. Do not call `close()` from a connection hook
+  /// (``Service/rowDidChange(_:)``, ``Service/connectionWillCommit()``,
+  /// ``Service/connectionDidRollback()``): SQLite forbids closing the connection from
+  /// inside them, and a debug build traps. The connection is still open at that point, but a
   /// service should not issue statements from `shutdown()`: `close()` may be running
   /// inside a stepper or a transaction body.
   ///
@@ -100,6 +104,11 @@ public final class Database: Sendable {
   /// try await db.exec("CREATE TABLE scratch (id INTEGER PRIMARY KEY)")
   /// ```
   public func close() {
+    assert(
+      !handle.resourceStore.isDispatchingHook,
+      "close() must not be called from a connection hook (rowDidChange, connectionWillCommit, connectionDidRollback)."
+    )
+
     // Empty the registry first so a service that looks itself up from `shutdown()` finds
     // nothing, and a second `close()` has no one left to notify.
     let registered = services
@@ -123,6 +132,11 @@ public final class Database: Sendable {
   /// the next `cached` block, so clearing costs only re-preparation. A statement whose
   /// handle is still in flight stays cached and remains reusable.
   public func clearStatementCache() {
+    assert(
+      !handle.resourceStore.isDispatchingHook,
+      "clearStatementCache() must not be called from a connection hook "
+        + "(rowDidChange, connectionWillCommit, connectionDidRollback)."
+    )
     handle.resourceStore.clearCache()
   }
 }

@@ -20,6 +20,44 @@ struct DatabaseHookTeardownTests {
   @DatabaseActor
   final class SecondRecordingService: RecordingService {}
 
+  /// Opts in to change tracking and records the connection hooks as well.
+  @DatabaseActor
+  final class TrackingService: RecordingService {
+    override class var usesChangeTracking: Bool { true }
+
+    override func rowDidChange(_ change: Database.RowChange) { events.append("row") }
+    override func connectionWillCommit() { events.append("connectionWillCommit") }
+    override func connectionDidRollback() { events.append("connectionDidRollback") }
+  }
+
+  /// Sink that outlives the service whose callbacks it counts.
+  final class HookCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+
+    func increment() {
+      lock.lock()
+      value += 1
+      lock.unlock()
+    }
+
+    var count: Int {
+      lock.lock()
+      defer { lock.unlock() }
+      return value
+    }
+  }
+
+  @DatabaseActor
+  final class CountingTrackingService: Database.Service {
+    nonisolated(unsafe) static var counter: HookCounter?
+
+    override class var usesChangeTracking: Bool { true }
+
+    override func connectionWillCommit() { Self.counter?.increment() }
+    override func connectionDidRollback() { Self.counter?.increment() }
+  }
+
   struct BodyError: Error {}
 
   /// Makes every later `ROLLBACK` on `db` fail to prepare, which is the only way to reach
@@ -65,5 +103,78 @@ struct DatabaseHookTeardownTests {
     } throws: { error in
       (error as? LoomError)?.core == .databaseClosed
     }
+  }
+
+  @Test("A failed rollback fires no connection hook")
+  func testFailedRollbackFiresNoHook() async throws {
+    let db = try Database.openInMemory()
+    try await db.exec("CREATE TABLE test (value INTEGER)")
+    let service = db.getService(TrackingService.self)
+
+    await #expect(throws: BodyError.self) {
+      try await db.transaction { db in
+        try await db.exec("INSERT INTO test (value) VALUES (1)")
+        try Self.denyRollback(on: db)
+        throw BodyError()
+      }
+    }
+
+    // Closing the connection rolls the open transaction back inside SQLite; the hooks
+    // came off first, so the service hears nothing after shutdown().
+    #expect(service.events == ["transactionWillBegin", "row", "shutdown"])
+    #expect(db.isChangeTrackingInstalled == false)
+  }
+
+  @Test("close() inside an open transaction fires no hook")
+  func testCloseInsideTransactionFiresNoHook() async throws {
+    let db = try Database.openInMemory()
+    try await db.exec("CREATE TABLE test (value INTEGER)")
+    let service = db.getService(TrackingService.self)
+
+    await #expect {
+      try await db.transaction { db in
+        try await db.exec("INSERT INTO test (value) VALUES (1)")
+        db.close()
+      }
+    } throws: { error in
+      (error as? LoomError)?.core == .transactionScopeLost
+    }
+
+    #expect(service.events == ["transactionWillBegin", "row", "shutdown"])
+    #expect(db.isChangeTrackingInstalled == false)
+  }
+
+  @Test("Dropping the last reference with an open transaction fires no hook")
+  func testDeallocationWithOpenTransaction() async throws {
+    let url = tmpDatabaseURL()
+    defer { url.remove() }
+
+    let counter = HookCounter()
+    CountingTrackingService.counter = counter
+    defer { CountingTrackingService.counter = nil }
+
+    do {
+      let db = try Database.open(url: url)
+      try await db.exec("CREATE TABLE test (value INTEGER)")
+      _ = db.getService(CountingTrackingService.self)
+      // A raw BEGIN leaves a physical transaction open when the database goes away.
+      try await db.exec("BEGIN")
+      try await db.exec("INSERT INTO test (value) VALUES (1)")
+    }
+
+    // The handle's deinit closes the connection in a task on the actor; let it run.
+    for _ in 0..<10 {
+      await Task.yield()
+    }
+    try await Task.sleep(for: .milliseconds(50))
+
+    // Nothing committed and nothing was reported while SQLite rolled back during close.
+    #expect(counter.count == 0)
+
+    let reopened = try Database.open(url: url)
+    let rows = try await reopened.query("SELECT COUNT(*) FROM test") { stmt, _ in
+      try Int.column(of: stmt, at: 0)
+    }
+    #expect(rows == [0])
   }
 }

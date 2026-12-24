@@ -107,7 +107,9 @@ Services are singletons per `Database` instance and per service type. The first 
 
 A service is removed by ``Database/shutdownService(_:)`` or by ``Database/close()``, which removes all of them. Either way it receives ``Database/Service/shutdown()`` as its final callback. `close()` may run inside a stepper or a transaction body, so `shutdown()` should not issue statements.
 
-Services receive ``Database/Service/transactionWillBegin()``, ``Database/Service/transactionDidCommit()``, and ``Database/Service/transactionDidRollback()`` **only for the outermost physical transaction**. Nested (savepoint) scopes fire no callbacks — they describe intermediate state that only becomes durable when the outer transaction commits. Implicit per-statement transactions (a bare `exec` outside a `transaction` block) do not fire service callbacks either.
+Services receive ``Database/Service/transactionWillBegin()``, ``Database/Service/transactionDidCommit()``, and ``Database/Service/transactionDidRollback()`` **only for the outermost physical transaction**. Nested (savepoint) scopes fire no callbacks — they describe intermediate state that only becomes durable when the outer transaction commits. Implicit per-statement transactions (a bare `exec` outside a `transaction` block) do not fire these callbacks either.
+
+A service that needs more — every changed row, autocommit statements, savepoints — opts in to change tracking; see <doc:ChangeHooksAndReadRegions>.
 
 ### What rollback failure means
 

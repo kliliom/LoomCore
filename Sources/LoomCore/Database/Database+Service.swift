@@ -50,6 +50,70 @@ extension Database {
       self.database = database
     }
 
+    /// Whether this service class needs the connection hooks.
+    ///
+    /// While at least one registered service class returns `true`, LoomCore installs SQLite's
+    /// update, commit and rollback hooks on the connection, and ``rowDidChange(_:)``,
+    /// ``connectionWillCommit()`` and ``connectionDidRollback()`` fire for every registered
+    /// service. The default is `false`: a service that does not override this costs nothing
+    /// new.
+    ///
+    /// ```swift
+    /// final class ChangeCounter: Database.Service {
+    ///   var changes = 0
+    ///
+    ///   override class var usesChangeTracking: Bool { true }
+    ///
+    ///   override func rowDidChange(_ change: Database.RowChange) {
+    ///     changes += 1
+    ///   }
+    /// }
+    /// ```
+    open class var usesChangeTracking: Bool { false }
+
+    /// Invoked for every row insert, update or delete on this connection, including autocommit
+    /// statements, inside the statement that made the change.
+    ///
+    /// Not invoked for `WITHOUT ROWID` tables, `sqlite_sequence`, or a row removed because a
+    /// conflict was resolved with `REPLACE` (`INSERT OR REPLACE`, `REPLACE INTO`,
+    /// `UPDATE OR REPLACE`, or a constraint declared `ON CONFLICT REPLACE`); the row that
+    /// replaces it is reported. A write to a virtual table is reported under the names of its
+    /// shadow tables (`ft_content`, `ft_data`, …), never under the virtual table's own name.
+    ///
+    /// A statement that fails inside a transaction undoes its own row changes without any
+    /// further callback, so reports can arrive for rows that are never committed.
+    ///
+    /// Do not issue statements from this callback, and do not call ``Database/close()`` or
+    /// ``Database/clearStatementCache()``. Called only while change tracking is installed.
+    open func rowDidChange(_ change: Database.RowChange) {}
+
+    /// Invoked when a physical transaction — explicit or autocommit — starts to commit.
+    ///
+    /// SQLite calls its commit hook before the commit is durable. If the commit then fails,
+    /// ``connectionDidRollback()`` follows. For explicit transactions ``transactionDidCommit()``
+    /// fires after the commit succeeded. Do not issue statements from this callback. Called
+    /// only while change tracking is installed.
+    open func connectionWillCommit() {}
+
+    /// Invoked when a physical transaction is rolled back, whether explicitly, by an error, by
+    /// cancellation, or by SQLite itself. Fires before ``transactionDidRollback()``. Do not
+    /// issue statements from this callback. Called only while change tracking is installed.
+    open func connectionDidRollback() {}
+
+    /// Invoked after a nested ``Database/transaction(kind:_:)`` opened a `SAVEPOINT`.
+    ///
+    /// `depth` is 2 for the first savepoint under the outermost transaction and grows by one
+    /// per level. Fires for every service, whatever ``usesChangeTracking`` returns. Raw
+    /// `SAVEPOINT` statements issued through `exec` fire nothing.
+    open func savepointDidBegin(depth: Int) {}
+
+    /// Invoked after `RELEASE SAVEPOINT` for the scope at `depth`, when its body returned
+    /// normally.
+    open func savepointDidRelease(depth: Int) {}
+
+    /// Invoked after `ROLLBACK TO SAVEPOINT` for the scope at `depth`, when its body threw.
+    open func savepointDidRollback(depth: Int) {}
+
     /// Invoked before each transaction body executes.
     ///
     /// Override to capture preconditions or seed per-transaction state that
@@ -88,6 +152,7 @@ extension Database {
     guard let service = services[ObjectIdentifier(type)] as? T else {
       let service = T(database: self)
       services[ObjectIdentifier(type)] = service
+      installChangeTrackingIfNeeded()
       return service
     }
 
@@ -116,6 +181,7 @@ extension Database {
   /// A subsequent call to ``getService(_:)`` for the same type allocates a fresh instance.
   public func shutdownService(_ type: Service.Type) {
     let removed = services.removeValue(forKey: ObjectIdentifier(type))
+    uninstallChangeTrackingIfUnused()
     removed?.shutdown()
   }
 

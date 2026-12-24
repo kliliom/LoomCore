@@ -27,5 +27,11 @@ jobs:
       - name: Test
         run: swift test --skip-build
 
+      - name: Test hook teardown under Address Sanitizer
+        run: swift test --sanitize=address --filter HookTeardownTests
+
       - name: Doc check
         run: .bin/doc-check
+
+      - name: Compile fixtures
+        run: .bin/compile-fixtures

@@ -318,6 +318,8 @@ let service = await db.getService(CacheInvalidationService.self)
 
 Services are singletons per `Database` instance and per type. Lifecycle hooks fire only for the outermost physical transaction — nested `SAVEPOINT` scopes do not trigger them. The participating set is fixed when the transaction begins; a service registered mid-transaction receives callbacks starting with the next transaction.
 
+A service that overrides `usesChangeTracking` to return `true` also receives `rowDidChange(_:)` for every row insert, update and delete, and `connectionWillCommit()` / `connectionDidRollback()` for every physical transaction, autocommit statements included. LoomCore installs SQLite's update, commit and rollback hooks only while such a service is registered. Nested scopes report through `savepointDidBegin(depth:)`, `savepointDidRelease(depth:)` and `savepointDidRollback(depth:)`. For an explicit transaction the order is `transactionWillBegin`, the row changes, `connectionWillCommit`, `transactionDidCommit`; a rollback mirrors it. These callbacks are synchronous and run inside the statement that triggered them: do not issue statements, `close()` or `clearStatementCache()` from them.
+
 `db.service(_:)` looks a service up without creating it. `db.close()` removes every registered service and calls its `shutdown()` before the connection closes, exactly as `db.shutdownService(_:)` does for one.
 
 ## Requirements

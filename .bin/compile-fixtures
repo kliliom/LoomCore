@@ -1,0 +1,93 @@
+#! /bin/bash
+
+# Check that each file in Tests/CompileFixtures produces the diagnostic it promises.
+#
+# The directory belongs to no SwiftPM target, so the package build never compiles it. Each
+# fixture is one Swift file whose first line is one of
+#   // expect-error: <text>     the file must fail to compile, and the output must contain <text>
+#   // expect-warning: <text>   the file must compile, and the output must contain <text>
+# It is type-checked on its own against the built module, with the compiler arguments of
+# .bin/doc-check.swift.
+#
+# Usage: .bin/compile-fixtures
+# Exit codes: 0 = clean, 1 = fixture failures, 2 = infrastructure failure
+
+set -eu
+
+# Set working directory to the repository root
+cd "${0%/*}/.."
+
+swift build
+
+BIN_PATH="$(swift build --show-bin-path)"
+
+# See .bin/doc-check for the two module layouts.
+MODULES="$BIN_PATH/Modules"
+if [ ! -e "$MODULES/LoomCore.swiftmodule" ]; then
+    MODULES="$BIN_PATH"
+fi
+
+TRIPLE_BASE="$(swift -print-target-info | sed -n 's/.*"unversionedTriple": *"\([^"]*\)".*/\1/p' | head -n 1)"
+MACOS_MIN="$(sed -n 's/.*\.macOS(\.v\([0-9][0-9]*\)).*/\1/p' Package.swift)"
+
+if [ -z "$TRIPLE_BASE" ] || [ -z "$MACOS_MIN" ]; then
+    echo "compile-fixtures: fatal: could not derive target triple from the compiler and Package.swift"
+    exit 2
+fi
+
+TARGET="${TRIPLE_BASE}${MACOS_MIN}.0"
+SCRATCH=".build/compile-fixtures"
+
+rm -rf "$SCRATCH"
+mkdir -p "$SCRATCH"
+
+failures=0
+count=0
+
+for fixture in Tests/CompileFixtures/*.swift; do
+    [ -e "$fixture" ] || continue
+    count=$((count + 1))
+
+    header="$(head -n 1 "$fixture")"
+    case "$header" in
+        "// expect-error: "*)
+            kind="error"
+            expected="${header#// expect-error: }"
+            ;;
+        "// expect-warning: "*)
+            kind="warning"
+            expected="${header#// expect-warning: }"
+            ;;
+        *)
+            echo "$fixture:1: first line must be '// expect-error: <text>' or '// expect-warning: <text>'"
+            failures=$((failures + 1))
+            continue
+            ;;
+    esac
+
+    log="$SCRATCH/$(basename "$fixture" .swift).log"
+    status=0
+    xcrun swiftc -typecheck -parse-as-library -swift-version 6 \
+        -target "$TARGET" \
+        -I "$MODULES" \
+        -module-cache-path "$SCRATCH/module-cache" \
+        "$fixture" > "$log" 2>&1 || status=$?
+
+    if ! grep -qF -- "$kind: $expected" "$log"; then
+        echo "$fixture:1: expected $kind not reported: $expected (see $log)"
+        failures=$((failures + 1))
+    elif [ "$kind" = "error" ] && [ "$status" -eq 0 ]; then
+        echo "$fixture:1: expected the compile to fail, and it succeeded (see $log)"
+        failures=$((failures + 1))
+    elif [ "$kind" = "warning" ] && [ "$status" -ne 0 ]; then
+        echo "$fixture:1: expected the compile to succeed with a warning, and it failed (see $log)"
+        failures=$((failures + 1))
+    fi
+done
+
+if [ "$failures" -ne 0 ]; then
+    echo "compile-fixtures: $failures of $count fixtures failed"
+    exit 1
+fi
+
+echo "compile-fixtures: OK ($count fixtures)"
