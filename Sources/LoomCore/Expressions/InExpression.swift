@@ -103,6 +103,7 @@ extension Expression {
   /// let allowedRoles = ["admin", "editor", "owner"]
   /// let canEdit = role.in(array: allowedRoles)
   /// ```
+  @available(*, deprecated, message: "the element type does not match the expression's value type")
   public func `in`<T: Bindable>(array: [T]) -> InExpression<T> {
     InExpression(
       needleExpression: self,
@@ -119,6 +120,7 @@ extension Expression {
   /// let status = ColumnExpression<String>("status")
   /// let visible = status.notIn(array: ["deleted", "banned", "spam"])
   /// ```
+  @available(*, deprecated, message: "the element type does not match the expression's value type")
   public func notIn<T: Bindable>(array: [T]) -> InExpression<T> {
     InExpression(
       needleExpression: self,
@@ -135,6 +137,7 @@ extension Expression {
   /// let priority = ColumnExpression<Int>("priority")
   /// let urgent = priority.in(values: 1, 2, 3)
   /// ```
+  @available(*, deprecated, message: "the element type does not match the expression's value type")
   public func `in`<T: Bindable>(values: T...) -> InExpression<T> {
     InExpression(
       needleExpression: self,
@@ -149,6 +152,7 @@ extension Expression {
   /// let category = ColumnExpression<String>("category")
   /// let nonInternal = category.notIn(values: "internal", "test", "draft")
   /// ```
+  @available(*, deprecated, message: "the element type does not match the expression's value type")
   public func notIn<T: Bindable>(values: T...) -> InExpression<T> {
     InExpression(
       needleExpression: self,
@@ -167,6 +171,7 @@ extension Expression {
   /// let isActive = userId.in(subquery: activeUserIds)
   /// // ( "user_id" IN ( "active_users"."id" ) )
   /// ```
+  @available(*, deprecated, message: "the element type does not match the expression's value type")
   public func `in`<T: Bindable>(subquery: any Expression<T>) -> InExpression<T> {
     InExpression(needleExpression: self, haystackExpression: subquery, isNegated: false)
   }
@@ -178,7 +183,133 @@ extension Expression {
   /// let activeUserIds = ColumnExpression<Int>("id", of: "active_users")
   /// let isInactive = userId.notIn(subquery: activeUserIds)
   /// ```
+  @available(*, deprecated, message: "the element type does not match the expression's value type")
   public func notIn<T: Bindable>(subquery: any Expression<T>) -> InExpression<T> {
+    InExpression(needleExpression: self, haystackExpression: subquery, isNegated: true)
+  }
+}
+
+// MARK: - Typed IN
+
+// The overloads below take values of the expression's own value type, of its optional, or of
+// the type it wraps. Each pair of optional and non-optional operands needs a declaration of
+// its own: Swift ranks an unconstrained generic overload that needs no conversion above a
+// typed one that needs a value-to-optional conversion, so a missing pair would resolve to a
+// deprecated overload above and warn although nothing is mismatched.
+
+extension Expression where ExpressionValue: Bindable {
+  /// Tests whether the expression equals one of `array`'s values, rendering `IN (?, ?, …)`.
+  ///
+  /// ```swift
+  /// let status = ColumnExpression<String>("status")
+  /// let statement: SQLStatement = "SELECT id FROM orders WHERE \(status.in(array: ["open", "paid"]))"
+  /// ```
+  ///
+  /// An empty array renders a predicate that is false for every row. The values must have
+  /// the expression's value type; a `nil` element of an optional expression renders `NULL`,
+  /// which `IN` never matches.
+  public func `in`(array: [ExpressionValue]) -> InExpression<ExpressionValue> {
+    InExpression(
+      needleExpression: self,
+      haystackExpression: InExpression.HaystackListExpression(values: array),
+      isNegated: false
+    )
+  }
+
+  /// Tests whether the expression equals none of `array`'s values, rendering `NOT IN (?, ?, …)`.
+  public func notIn(array: [ExpressionValue]) -> InExpression<ExpressionValue> {
+    InExpression(
+      needleExpression: self,
+      haystackExpression: InExpression.HaystackListExpression(values: array),
+      isNegated: true
+    )
+  }
+
+  /// Tests whether the expression equals one of `values`.
+  public func `in`(values: ExpressionValue...) -> InExpression<ExpressionValue> {
+    InExpression(
+      needleExpression: self,
+      haystackExpression: InExpression.HaystackListExpression(values: values),
+      isNegated: false
+    )
+  }
+
+  /// Tests whether the expression equals none of `values`.
+  public func notIn(values: ExpressionValue...) -> InExpression<ExpressionValue> {
+    InExpression(
+      needleExpression: self,
+      haystackExpression: InExpression.HaystackListExpression(values: values),
+      isNegated: true
+    )
+  }
+
+  /// Tests whether the expression equals one of the values a subquery returns.
+  public func `in`(subquery: any Expression<ExpressionValue>) -> InExpression<ExpressionValue> {
+    InExpression(needleExpression: self, haystackExpression: subquery, isNegated: false)
+  }
+
+  /// Tests whether the expression equals none of the values a subquery returns.
+  public func notIn(subquery: any Expression<ExpressionValue>) -> InExpression<ExpressionValue> {
+    InExpression(needleExpression: self, haystackExpression: subquery, isNegated: true)
+  }
+
+  /// Tests a non-optional expression against a subquery of the optional of its value type.
+  public func `in`(subquery: any Expression<ExpressionValue?>) -> InExpression<ExpressionValue?> {
+    InExpression(needleExpression: self, haystackExpression: subquery, isNegated: false)
+  }
+
+  /// Tests a non-optional expression against a subquery of the optional of its value type. As in SQL, a `NULL` among the subquery's values makes `NOT IN` match no row.
+  public func notIn(subquery: any Expression<ExpressionValue?>) -> InExpression<ExpressionValue?> {
+    InExpression(needleExpression: self, haystackExpression: subquery, isNegated: true)
+  }
+}
+
+extension Expression {
+  /// Tests whether an optional-valued expression equals one of `array`'s non-optional values. A row where the expression is NULL does not match.
+  public func `in`<Wrapped: Bindable>(array: [Wrapped]) -> InExpression<Wrapped> where ExpressionValue == Wrapped? {
+    InExpression(
+      needleExpression: self,
+      haystackExpression: InExpression.HaystackListExpression(values: array),
+      isNegated: false
+    )
+  }
+
+  /// Tests whether an optional-valued expression equals none of `array`'s non-optional values. A row where the expression is NULL does not match either.
+  public func notIn<Wrapped: Bindable>(array: [Wrapped]) -> InExpression<Wrapped> where ExpressionValue == Wrapped? {
+    InExpression(
+      needleExpression: self,
+      haystackExpression: InExpression.HaystackListExpression(values: array),
+      isNegated: true
+    )
+  }
+
+  /// Tests whether an optional-valued expression equals one of `values`.
+  public func `in`<Wrapped: Bindable>(values: Wrapped...) -> InExpression<Wrapped> where ExpressionValue == Wrapped? {
+    InExpression(
+      needleExpression: self,
+      haystackExpression: InExpression.HaystackListExpression(values: values),
+      isNegated: false
+    )
+  }
+
+  /// Tests whether an optional-valued expression equals none of `values`.
+  public func notIn<Wrapped: Bindable>(values: Wrapped...) -> InExpression<Wrapped> where ExpressionValue == Wrapped? {
+    InExpression(
+      needleExpression: self,
+      haystackExpression: InExpression.HaystackListExpression(values: values),
+      isNegated: true
+    )
+  }
+
+  /// Tests whether an optional-valued expression equals one of the non-optional values a subquery returns.
+  public func `in`<Wrapped: Bindable>(subquery: any Expression<Wrapped>) -> InExpression<Wrapped>
+  where ExpressionValue == Wrapped? {
+    InExpression(needleExpression: self, haystackExpression: subquery, isNegated: false)
+  }
+
+  /// Tests whether an optional-valued expression equals none of the non-optional values a subquery returns.
+  public func notIn<Wrapped: Bindable>(subquery: any Expression<Wrapped>) -> InExpression<Wrapped>
+  where ExpressionValue == Wrapped? {
     InExpression(needleExpression: self, haystackExpression: subquery, isNegated: true)
   }
 }

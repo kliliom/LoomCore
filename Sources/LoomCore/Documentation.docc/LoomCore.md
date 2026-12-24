@@ -73,6 +73,8 @@ Concept-level explanations of how LoomCore is put together.
 ### Expressions
 
 - ``Expression``
+- ``SQLExpression``
+- ``SQLNull``
 - ``ColumnExpression``
 - ``BinaryOperation``
 - ``UnaryOperation``

@@ -38,6 +38,9 @@ extension Optional: Expression where Wrapped: Bindable {
 /// try await db.exec("UPDATE profiles SET bio = \(profile.bio) WHERE id = \(profile.id)")
 /// ```
 extension Optional: Bindable where Wrapped: Bindable {
+  /// The wrapped type's non-NULL type, so `Int?` and `Int??` both give `Int`.
+  public typealias NonNull = Wrapped.NonNull
+
   public static func bind(to stmt: borrowing StatementHandle, value: Self, at index: Int32) throws {
     if let value {
       try Wrapped.bind(to: stmt, value: value, at: index)

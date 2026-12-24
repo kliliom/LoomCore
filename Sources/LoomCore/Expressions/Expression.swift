@@ -20,6 +20,13 @@
 ///
 /// Conformers must be `Sendable` because expressions are used from `@DatabaseActor`
 /// contexts and may be captured into binder closures.
+/// ``Expression`` under a name that does not collide with `Foundation.Expression`.
+///
+/// Foundation declares a struct named `Expression` (macOS 15, iOS 18). In a file that
+/// imports both modules the bare name is ambiguous, whatever the deployment target. Write
+/// `some SQLExpression<Bool>` or `any SQLExpression<Int>` there.
+public typealias SQLExpression = Expression
+
 public protocol Expression<ExpressionValue>: Sendable {
   /// Value type produced when this expression is evaluated.
   associatedtype ExpressionValue

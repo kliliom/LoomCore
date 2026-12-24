@@ -73,7 +73,9 @@ for fixture in Tests/CompileFixtures/*.swift; do
         -module-cache-path "$SCRATCH/module-cache" \
         "$fixture" > "$log" 2>&1 || status=$?
 
-    if ! grep -qF -- "$kind: $expected" "$log"; then
+    # The text has to appear in a diagnostic of the expected kind; the compiler may put
+    # words of its own between the two ("warning: 'in(array:)' is deprecated: <text>").
+    if ! grep -F -- "$expected" "$log" | grep -qF -- "$kind: "; then
         echo "$fixture:1: expected $kind not reported: $expected (see $log)"
         failures=$((failures + 1))
     elif [ "$kind" = "error" ] && [ "$status" -eq 0 ]; then

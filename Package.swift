@@ -28,6 +28,11 @@ let package = Package(
             name: "LoomCoreTests",
             dependencies: ["LoomCore"]
         ),
+        // Imports LoomCore without `@testable`, so operators resolve as they do for a client.
+        .testTarget(
+            name: "LoomCoreClientTests",
+            dependencies: ["LoomCore"]
+        ),
     ]
 )
 

@@ -38,6 +38,14 @@
 /// }
 /// ```
 public protocol Bindable: Expression<Self> & Sendable {
+  /// The type of a value of this type that is not NULL: `Wrapped.NonNull` for
+  /// `Optional<Wrapped>`, `Self` for every other type.
+  ///
+  /// A constraint on it lets one generic declaration accept a value type and its optional
+  /// alike, for example `where Left.ExpressionValue.NonNull == String`. Conforming types do
+  /// not declare it; the default is right for every type but `Optional`.
+  associatedtype NonNull = Self
+
   /// Binds `value` to the parameter at a 1-based `index` in `stmt`.
   ///
   /// Use inside a `Database.Binder` closure when binding parameters by explicit position.

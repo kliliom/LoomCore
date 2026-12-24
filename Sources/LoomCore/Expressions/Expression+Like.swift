@@ -12,7 +12,7 @@
 /// }
 /// ```
 public struct LikeExpression<Left: Expression, Right: Expression>: Expression
-where Left.ExpressionValue == String, Right.ExpressionValue == String {
+where Left.ExpressionValue: Bindable, Left.ExpressionValue.NonNull == String, Right.ExpressionValue == String {
   public typealias ExpressionValue = Bool
 
   /// Variant of the pattern match: `LIKE` or `NOT LIKE`.
@@ -103,6 +103,30 @@ extension Expression where ExpressionValue == String {
   ///   try Int64.column(of: stmt, at: 0)
   /// }
   /// ```
+  public func notLike<R: Expression>(_ pattern: R, escape: Character? = nil) -> LikeExpression<Self, R>
+  where R.ExpressionValue == String {
+    LikeExpression(left: self, right: pattern, likeType: .notLike, escape: escape)
+  }
+}
+
+extension Expression where ExpressionValue == String? {
+  /// Tests whether a nullable text expression matches a SQL `LIKE` pattern.
+  ///
+  /// `NULL LIKE pattern` is NULL, so rows where the expression is NULL do not match.
+  ///
+  /// ```swift
+  /// let nickname = ColumnExpression<String?>("nickname")
+  /// let statement: SQLStatement = "SELECT id FROM users WHERE \(nickname.like("al%"))"
+  /// ```
+  public func like<R: Expression>(_ pattern: R, escape: Character? = nil) -> LikeExpression<Self, R>
+  where R.ExpressionValue == String {
+    LikeExpression(left: self, right: pattern, likeType: .like, escape: escape)
+  }
+
+  /// Tests whether a nullable text expression does not match a SQL `LIKE` pattern.
+  ///
+  /// `NULL NOT LIKE pattern` is NULL as well, so rows where the expression is NULL do not
+  /// match either; add `|| expression == nil` to include them.
   public func notLike<R: Expression>(_ pattern: R, escape: Character? = nil) -> LikeExpression<Self, R>
   where R.ExpressionValue == String {
     LikeExpression(left: self, right: pattern, likeType: .notLike, escape: escape)

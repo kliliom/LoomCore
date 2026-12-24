@@ -282,7 +282,7 @@ let names = try await db.query("SELECT name FROM users WHERE \(predicate)") { st
 }
 ```
 
-Predicates: `like`, `isNull` / `isNotNull`, `in(array:)` / `notIn(array:)`. Aggregate and scalar functions: `count`, `sum`, `avg`, `min`, `max`, `length`, `upper`, `lower`, `trim`, `substring`, `concat`, `groupConcat`, `locate`, `ifNull`, `cast`.
+Predicates: `like` / `notLike` (on text and nullable text), `isNull` / `isNotNull` — also written `column == nil` / `column != nil` — and `in(array:)` / `notIn(array:)`, whose elements must have the expression's value type. In a file that imports Foundation, spell the protocol `SQLExpression`; the bare `Expression` collides with Foundation's. Aggregate and scalar functions: `count`, `sum`, `avg`, `min`, `max`, `length`, `upper`, `lower`, `trim`, `substring`, `concat`, `groupConcat`, `locate`, `ifNull`, `cast`.
 
 JSON functions: `jsonExtract`, `jsonValue` (`->>`), `jsonFragment` (`->`), `jsonType`, `jsonValid`, `jsonErrorPosition`, `jsonArrayLength`, `jsonSet` / `jsonInsert` / `jsonReplace`, `jsonRemove`, `jsonPatch`, `json`, `jsonArray`, `jsonObject`, `jsonGroupArray`, `jsonGroupObject`, plus `JSONEach` / `JSONTree` for iterating documents in FROM clauses and `@available`-gated `jsonb*` variants (SQLite 3.45+). The JSON surface needs the system SQLite to be 3.38+, which every supported OS version ships; APIs needing a newer SQLite (`jsonErrorPosition` — 3.42, everything `jsonb*` — 3.45) are gated with `@available` on the OS versions that carry it. See the *Querying JSON* documentation article.
 
