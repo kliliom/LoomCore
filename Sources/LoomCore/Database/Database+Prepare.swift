@@ -46,6 +46,13 @@ public struct StatementHandle: ~Copyable, Sendable {
   }
 
   deinit {
+    // A cached statement that ran under a region collector returns to the cache: settle
+    // what SQLite reported while it ran. `deinit` is not isolated, but every handle is
+    // destroyed on the actor.
+    if let store, store.attributedStatement == stmtPtr {
+      DatabaseActor.assumeIsolated { [stmtPtr] in store.finishAttribution(of: stmtPtr) }
+    }
+
     if freeOnDeinit || store?.isClosed == true {
       // On a closed (zombie) connection, finalizing the last statement is what
       // frees the connection.
@@ -84,6 +91,7 @@ extension Database {
 
     let dbPtr = try handle.ptr
     let store = handle.resourceStore
+    let collector = currentRegionCollector
 
     // Reuse a cached statement only when it isn't already borrowed by a live
     // handle. Two live handles for the same SQL are not currently expressible
@@ -91,6 +99,15 @@ extension Database {
     // past the gate), so the checkout guard is defense in depth.
     if useCache, let stmtPtr = store.cachedStatement(for: sql), store.checkOut(stmtPtr) {
       store.statistics.cacheHits += 1
+      if let collector {
+        do {
+          try store.contributeRegion(ofCached: stmtPtr, sql: sql, dbPtr: dbPtr, to: collector)
+        } catch {
+          store.checkIn(stmtPtr)
+          throw error
+        }
+        store.beginAttribution(to: stmtPtr, sql: sql)
+      }
       return StatementHandle(dbPtr: dbPtr, stmtPtr: stmtPtr, freeOnDeinit: false, store: store)
     }
 
@@ -102,6 +119,15 @@ extension Database {
         0
       }
     var hasTrailingSQL = false
+    // Under a collector, keep this statement's reads apart so they can be stored with it.
+    if collector != nil {
+      store.attribution = .init(statement: nil, sql: sql)
+    }
+    defer {
+      if store.attribution?.statement == nil {
+        store.attribution = nil
+      }
+    }
     try sql.withCString { cString in
       var tail: UnsafePointer<CChar>?
       try check(sqlite3_prepare_v3(dbPtr, cString, -1, flags, &ptr, &tail), db: dbPtr, is: SQLITE_OK)
@@ -151,6 +177,11 @@ extension Database {
     if useCache, store.statementCache[sql] == nil {
       store.cache(ptr, for: sql)
       _ = store.checkOut(ptr)
+      if collector != nil {
+        store.statementCache[sql]?.region = store.attribution?.region
+        store.statementCache[sql]?.reprepares = store.reprepareCount(of: ptr)
+        store.beginAttribution(to: ptr, sql: sql)
+      }
       return StatementHandle(dbPtr: dbPtr, stmtPtr: ptr, freeOnDeinit: false, store: store)
     }
 

@@ -50,13 +50,15 @@ extension Database {
       self.database = database
     }
 
-    /// Whether this service class needs the connection hooks.
+    /// Whether this service class needs the connection hooks and the authorizer.
     ///
     /// While at least one registered service class returns `true`, LoomCore installs SQLite's
-    /// update, commit and rollback hooks on the connection, and ``rowDidChange(_:)``,
-    /// ``connectionWillCommit()`` and ``connectionDidRollback()`` fire for every registered
-    /// service. The default is `false`: a service that does not override this costs nothing
-    /// new.
+    /// update, commit and rollback hooks and an authorizer on the connection, and
+    /// ``rowDidChange(_:)``, ``connectionWillCommit()`` and ``connectionDidRollback()`` fire
+    /// for every registered service. The authorizer disables the truncate optimisation, so
+    /// `DELETE FROM t` without `WHERE` deletes row by row and every row is reported; it
+    /// changes nothing else about what a statement does. The default is `false`: a service
+    /// that does not override this costs nothing new.
     ///
     /// ```swift
     /// final class ChangeCounter: Database.Service {
@@ -79,6 +81,13 @@ extension Database {
     /// `UPDATE OR REPLACE`, or a constraint declared `ON CONFLICT REPLACE`); the row that
     /// replaces it is reported. A write to a virtual table is reported under the names of its
     /// shadow tables (`ft_content`, `ft_data`, …), never under the virtual table's own name.
+    ///
+    /// Rows of a dropped table are not reported, with two exceptions while `foreign_keys` is
+    /// on, where SQLite deletes the rows one by one before it drops the table: when another
+    /// table references the dropped one (its rows and every row a cascade removes are
+    /// reported), and when the dropped table has a deferred foreign key with a violation
+    /// outstanding in the transaction. Treat a drop as a schema change and tolerate delete
+    /// reports for a table that no longer exists at commit.
     ///
     /// A statement that fails inside a transaction undoes its own row changes without any
     /// further callback, so reports can arrive for rows that are never committed.

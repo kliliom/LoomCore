@@ -21,9 +21,11 @@ extension Database {
   /// The handle is only valid for the duration of `block`. Storing it, escaping it into
   /// another task, or using it after the closure returns is undefined behavior.
   ///
-  /// > Warning: LoomCore owns the connection's update, commit and rollback hooks while a
-  /// > registered service asks for change tracking (``Service/usesChangeTracking``). A hook
-  /// > that `block` installs in one of those slots is replaced when `block` returns.
+  /// > Warning: LoomCore owns the connection's update, commit and rollback hooks and its
+  /// > authorizer while a registered service asks for change tracking
+  /// > (``Service/usesChangeTracking``). A callback that `block` installs in one of those
+  /// > slots is replaced when `block` returns. Putting the authorizer back expires the
+  /// > connection's prepared statements, so each is compiled again at its next step.
   ///
   /// - Parameter block: Receives the live `sqlite3*` pointer. Must not retain or escape it.
   public func directAccess<T>(_ block: @DatabaseActor (_ ptr: OpaquePointer) throws -> T) async throws -> T {

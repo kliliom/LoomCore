@@ -52,6 +52,13 @@ extension DatabaseHandle {
   struct CachedStatement {
     let ptr: OpaquePointer
     var lastUsed: UInt64
+
+    // The statement's read region, when it was compiled or last re-prepared under a
+    // region collector. Valid for exactly the re-prepare count stored with it.
+    var region: DatabaseRegion?
+
+    // `SQLITE_STMTSTATUS_REPREPARE` of the statement when `region` was stored.
+    var reprepares: Int32 = 0
   }
 
   @DatabaseActor
@@ -84,6 +91,20 @@ extension DatabaseHandle {
     // `Database/clearStatementCache()` assert that this is clear.
     var isDispatchingHook = false
 
+    // Name passed to the directly preceding `SQLITE_DROP_*` authorizer callback. The
+    // `SQLITE_DELETE` that follows a drop names the same object and must not be ignored.
+    var rememberedDropName: String?
+
+    // Reads the authorizer attributes to the statement being compiled or executed.
+    var attribution: RegionAttribution?
+
+    // The cached statement `attribution` belongs to, mirrored so that
+    // `StatementHandle.deinit` can ask without hopping.
+    //
+    // `nonisolated(unsafe)`: written on the actor and read from `StatementHandle.deinit`,
+    // which runs on the actor in fact — the same serialization `checkedOut` relies on.
+    nonisolated(unsafe) var attributedStatement: OpaquePointer?
+
     // Counters behind `Database/statementStatistics`.
     var statistics = Database.StatementStatistics()
 
@@ -95,6 +116,7 @@ extension DatabaseHandle {
       precondition(capacity > 0, "Statement cache capacity must be positive")
       self.interruptor = Interruptor(dbPtr: dbPtr)
       self.capacity = capacity
+      self.hookContext.store = self
     }
 
     // Cached statements currently borrowed by a live `StatementHandle`. A
