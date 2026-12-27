@@ -120,7 +120,20 @@ extension Database {
     /// normally.
     open func savepointDidRelease(depth: Int) {}
 
-    /// Invoked after `ROLLBACK TO SAVEPOINT` for the scope at `depth`, when its body threw.
+    /// Invoked when the scope at `depth` ends in failure: its body threw, or its release
+    /// failed.
+    ///
+    /// Normally this follows `ROLLBACK TO SAVEPOINT`. It also fires when SQLite had already
+    /// rolled the whole transaction back underneath the scope (an interrupted write or an
+    /// `ON CONFLICT ROLLBACK` constraint), after ``connectionDidRollback()`` and before
+    /// ``transactionDidRollback()``, and when the `ROLLBACK TO` itself failed.
+    ///
+    /// Every ``savepointDidBegin(depth:)`` is followed by this or by
+    /// ``savepointDidRelease(depth:)`` for the same depth, with one exception: a scope that
+    /// lost the connection — the database was closed, or an enclosing scope ended while an
+    /// un-awaited task still held this one open — reports nothing further. Its work was
+    /// committed, released or rolled back with the enclosing scope, so treat the end of an
+    /// enclosing scope as the end of every deeper one.
     open func savepointDidRollback(depth: Int) {}
 
     /// Invoked before each transaction body executes.

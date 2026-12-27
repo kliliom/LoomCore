@@ -171,6 +171,59 @@ struct DatabaseHooksTests {
     )
   }
 
+  @Test("A savepoint scope that dies with the whole transaction still reports its rollback")
+  func testSavepointRollbackAfterAutoRollback() async throws {
+    let (db, recorder) = try await Self.makeDatabase()
+    try await db.exec("CREATE TABLE strict (x INTEGER UNIQUE ON CONFLICT ROLLBACK)")
+    recorder.reset()
+
+    await #expect(throws: LoomError.self) {
+      try await db.transaction { db in
+        try await db.transaction { db in
+          try await db.exec("INSERT INTO strict (x) VALUES (1)")
+          // The conflict rolls the whole transaction back underneath both scopes.
+          try await db.exec("INSERT INTO strict (x) VALUES (1)")
+        }
+      }
+    }
+
+    #expect(
+      recorder.lifecycle == [
+        "transactionWillBegin",
+        "savepointDidBegin(2)",
+        "connectionDidRollback",
+        "savepointDidRollback(2)",
+        "transactionDidRollback",
+      ]
+    )
+  }
+
+  @Test("A savepoint scope whose body swallowed the auto-rollback still reports its rollback")
+  func testSavepointRollbackAfterSwallowedAutoRollback() async throws {
+    let (db, recorder) = try await Self.makeDatabase()
+    try await db.exec("CREATE TABLE strict (x INTEGER UNIQUE ON CONFLICT ROLLBACK)")
+    recorder.reset()
+
+    await #expect(throws: LoomError.self) {
+      try await db.transaction { db in
+        try await db.transaction { db in
+          try await db.exec("INSERT INTO strict (x) VALUES (1)")
+          try? await db.exec("INSERT INTO strict (x) VALUES (1)")
+        }
+      }
+    }
+
+    #expect(
+      recorder.lifecycle == [
+        "transactionWillBegin",
+        "savepointDidBegin(2)",
+        "connectionDidRollback",
+        "savepointDidRollback(2)",
+        "transactionDidRollback",
+      ]
+    )
+  }
+
   @Test("Raw SAVEPOINT statements fire no savepoint callback")
   func testRawSavepointIsSilent() async throws {
     let (db, recorder) = try await Self.makeDatabase()

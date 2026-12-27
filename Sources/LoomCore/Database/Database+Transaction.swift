@@ -98,7 +98,9 @@ extension Database {
   /// work intact — when it throws. Nested scopes fire none of the transaction callbacks
   /// (those describe the physical transaction); they fire ``Service/savepointDidBegin(depth:)``
   /// and then ``Service/savepointDidRelease(depth:)`` or
-  /// ``Service/savepointDidRollback(depth:)``. `kind` is ignored because savepoints have no locking
+  /// ``Service/savepointDidRollback(depth:)`` — the latter also when SQLite rolled the whole
+  /// transaction back underneath the scope. Only a scope that lost the connection (see
+  /// `Throws`) ends without one. `kind` is ignored because savepoints have no locking
   /// mode. Everything, savepoints included, becomes durable only when the outermost
   /// transaction commits.
   ///
@@ -304,6 +306,9 @@ extension Database {
           }
           throw error
         }
+        // Every scope that reported `savepointDidBegin` and still owns the connection
+        // reports its end, on each of the paths below.
+        var didSignalRollback = false
         do {
           // Nothing to roll back to when SQLite already rolled the whole transaction
           // back — the enclosing scope's own autocommit guard completes the story.
@@ -311,13 +316,20 @@ extension Database {
             // ROLLBACK TO undoes the work but keeps the savepoint on the stack;
             // RELEASE closes the scope.
             try execCore(raw: "ROLLBACK TO SAVEPOINT \(name)", cacheable: false)
+            didSignalRollback = true
             signalSavepointDidRollback(depth: token.depth)
             try execCore(raw: "RELEASE SAVEPOINT \(name)", cacheable: false)
+          } else {
+            didSignalRollback = true
+            signalSavepointDidRollback(depth: token.depth)
           }
         } catch {
           // Unlike the outermost path, do not close the handle: the enclosing
           // transaction's full ROLLBACK can still recover the connection.
           warn("Failed to rollback savepoint: \(error)")
+          if !didSignalRollback {
+            signalSavepointDidRollback(depth: token.depth)
+          }
         }
         throw error
       }
