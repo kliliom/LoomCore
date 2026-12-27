@@ -97,7 +97,7 @@ The region comes from SQLite's authorizer, which reports every column a statemen
 - A view is recorded under its own name beside the tables it reads, also when SQLite flattens it into the outer query.
 - Statements served from the statement cache contribute the region stored with them, so recording does not cost a prepare per execution.
 - Scopes nest: an inner scope reports its own statements, and they are part of every enclosing scope too.
-- A query on a virtual table can also record the module's shadow tables.
+- A virtual table is recorded with its shadow tables (`ft_data`, `ft_content`, …), each as a whole table. A write to a virtual table is reported under those names, so the region of a query on the virtual table intersects it. The lookup costs one schema query at the end of every scope that read something.
 
 ``DatabaseRegion/intersects(_:)`` compares the table name of a ``Database/RowChange`` with the region, using `==`. SQLite reports a table as the schema spells it in a read with a column and in the update hook, and as the statement spells it in a whole-table read, so write statements in the schema's spelling or normalize the names first.
 

@@ -99,6 +99,9 @@ extension DatabaseHandle {
     // handler is installed and a locked database fails at once.
     var busyTimeout: Int32 = 0
 
+    // Set while LoomCore runs a statement of its own whose reads belong to no region.
+    var isReadRecordingSuspended = false
+
     // Reads the authorizer attributes to the statement being compiled or executed.
     var attribution: RegionAttribution?
 

@@ -1,7 +1,7 @@
 import Foundation
 import Testing
 
-@testable import LoomCore
+@_spi(Testing) @testable import LoomCore
 
 @Suite("Database Region Tests")
 @DatabaseActor
@@ -340,6 +340,114 @@ struct DatabaseRegionTests {
         #expect(region.tables["ft"] != nil)
       }
     }
+  }
+
+  /// Collects every row change of the connection.
+  @DatabaseActor
+  final class ChangeLog: Database.Service {
+    var changes: [Database.RowChange] = []
+
+    override class var usesChangeTracking: Bool { true }
+
+    override func rowDidChange(_ change: Database.RowChange) { changes.append(change) }
+  }
+
+  @Test(
+    "The region of a virtual-table query intersects the row changes of a write to that table",
+    arguments: [
+      "CREATE VIRTUAL TABLE ft USING fts5(body)",
+      "CREATE VIRTUAL TABLE ft USING fts4(body)",
+    ]
+  )
+  func testVirtualTableWriteIntersects(createTable: String) async throws {
+    let db = try await Self.makeDatabase()
+    let log = db.getService(ChangeLog.self)
+    try await db.exec(raw: createTable)
+    // The module prepares its internal statements here, outside any recording scope.
+    try await db.exec("INSERT INTO ft (body) VALUES ('hello world')")
+    _ = try await db.query("SELECT body FROM ft WHERE ft MATCH \("hello")") { stmt, _ in
+      try String.column(of: stmt, at: 0)
+    }
+
+    let (_, region) = try await db.recordingReadRegion {
+      try await db.query("SELECT body FROM ft WHERE ft MATCH \("hello")") { stmt, _ in
+        try String.column(of: stmt, at: 0)
+      }
+    }
+
+    log.changes = []
+    try await db.exec("INSERT INTO ft (body) VALUES ('hello again')")
+    #expect(!log.changes.isEmpty)
+    #expect(log.changes.contains { region.intersects($0) })
+
+    log.changes = []
+    try await db.exec("DELETE FROM ft WHERE ft MATCH \("again")")
+    #expect(log.changes.contains { region.intersects($0) })
+
+    // A write to an unrelated table still does not intersect.
+    log.changes = []
+    try await db.exec("INSERT INTO c (n) VALUES ('delta')")
+    #expect(!log.changes.contains { region.intersects($0) })
+  }
+
+  @Test("A virtual table's shadow tables enter the region in a database opened from a file")
+  func testVirtualTableRegionAfterReopen() async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("loom-region-\(UUID().uuidString).sqlite")
+    defer { try? FileManager.default.removeItem(at: url) }
+
+    do {
+      let db = try Database.open(url: url)
+      try await db.exec("CREATE VIRTUAL TABLE ft USING fts5(body)")
+      try await db.exec("CREATE TABLE ft_notes (id INTEGER PRIMARY KEY, n TEXT)")
+      db.close()
+    }
+
+    let db = try Database.open(url: url)
+    let log = db.getService(ChangeLog.self)
+    // The module compiles its internal statements here, outside the recording scope.
+    try await db.exec("INSERT INTO ft (body) VALUES ('first')")
+    log.changes = []
+    let (_, region) = try await db.recordingReadRegion {
+      try await db.query("SELECT COUNT(*) FROM ft") { stmt, _ in
+        try Int.column(of: stmt, at: 0)
+      }
+    }
+
+    try await db.exec("INSERT INTO ft (body) VALUES ('hello world')")
+    #expect(log.changes.contains { region.intersects($0) })
+    // An ordinary table that merely shares the prefix is not a shadow table.
+    #expect(region.tables["ft_notes"] == nil)
+  }
+
+  @Test("The shadow-table lookup stays out of the regions, the statistics and the executed SQL")
+  func testShadowLookupIsInvisible() async throws {
+    let db = try await Self.makeDatabase()
+    try await db.exec("CREATE VIRTUAL TABLE ft USING fts5(body)")
+    db.resetStatementStatistics()
+
+    let ((inner, executed), outer) = try await db.recordingReadRegion {
+      try await db.recordingExecutedSQL {
+        try await db.recordingReadRegion {
+          try await db.exec("SELECT x FROM a")
+        }.1
+      }
+    }
+
+    #expect(inner == DatabaseRegion(tables: ["a": ["x"]]))
+    #expect(outer == inner)
+    #expect(executed == ["SELECT x FROM a"])
+    #expect(db.statementStatistics.prepares == 1)
+  }
+
+  @Test("A region that names the virtual table in another case still gets the shadow tables")
+  func testVirtualTableOtherCase() async throws {
+    let db = try await Self.makeDatabase()
+    try await db.exec("CREATE VIRTUAL TABLE Ft USING fts5(body)")
+
+    let region = try await Self.region(of: "SELECT COUNT(*) FROM FT", in: db)
+
+    #expect(region.tables["Ft_data"] == [])
+    #expect(region.tables["Ft_content"] == [])
   }
 
   // MARK: - Statements SQLite re-prepares on its own

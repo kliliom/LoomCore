@@ -106,7 +106,13 @@ extension Database {
   ///
   /// A view enters the region under its own name beside the tables it reads. A statement
   /// that fires a trigger also records the trigger's name; no row change is ever reported
-  /// under it. A query on a virtual table can record the module's shadow tables as well.
+  /// under it.
+  ///
+  /// A virtual table enters the region with its shadow tables (`ft_data`, `ft_content`, …),
+  /// each as a whole table. SQLite reports a write to a virtual table under those names
+  /// (see ``Service/rowDidChange(_:)``), so the region of a query on the virtual table
+  /// intersects the changes of a write to it. Looking the shadow tables up costs one schema
+  /// query at the end of every scope that read something.
   ///
   /// - Parameter body: The work whose reads are collected.
   /// - Returns: The value of `body` and the region its statements read.
@@ -136,7 +142,31 @@ extension Database {
     let result = try await RegionRecording.$collectors.withValue(collectors) {
       try await body()
     }
+    try addShadowTables(to: &collector.region)
     return (result, collector.region)
+  }
+
+  /// Adds the shadow tables of every virtual table in `region`, each as a whole table.
+  ///
+  /// The authorizer reports a read of a virtual table under the table's own name, while the
+  /// update hook reports a write to it under the names of its shadow tables. The module's
+  /// own reads of them reach the authorizer only when it happens to compile its internal
+  /// statements inside the scope, so the schema is asked instead. Nothing is added on a
+  /// closed database.
+  private func addShadowTables(to region: inout DatabaseRegion) throws {
+    guard !region.isEmpty, let dbPtr = try? handle.ptr else { return }
+    let schema = try handle.resourceStore.virtualAndShadowTables(on: dbPtr)
+    guard !schema.virtual.isEmpty else { return }
+
+    for table in region.tables.keys {
+      let prefix = table.lowercased()
+      guard schema.virtual.contains(prefix) else { continue }
+      // SQLite names a shadow table `<virtual table>_<suffix>`. An ordinary table with such
+      // a name is not listed as a shadow table.
+      for shadow in schema.shadow where shadow.lowercased().hasPrefix(prefix + "_") {
+        region.insert(table: shadow, columns: [])
+      }
+    }
   }
 
   /// The collector of the calling task for this database, when one is recording.
@@ -156,6 +186,38 @@ extension DatabaseHandle.ResourceStore {
     var statement: OpaquePointer?
     var sql: String
     var region = DatabaseRegion()
+  }
+
+  /// The virtual tables of every attached schema, lowercased, and the shadow tables as the
+  /// schema spells them, which is how the update hook reports them.
+  ///
+  /// Runs outside the statement cache, the statistics and the executed-SQL recorders, and
+  /// its own reads are kept out of every region.
+  func virtualAndShadowTables(on dbPtr: OpaquePointer) throws -> (virtual: Set<String>, shadow: [String]) {
+    isReadRecordingSuspended = true
+    defer { isReadRecordingSuspended = false }
+
+    var stmtPtr: OpaquePointer?
+    let sql = "SELECT name, type FROM pragma_table_list WHERE type IN ('virtual', 'shadow')"
+    let prepareCode = sqlite3_prepare_v3(dbPtr, sql, -1, 0, &stmtPtr, nil)
+    defer { sqlite3_finalize(stmtPtr) }
+    try check(prepareCode, db: dbPtr, is: SQLITE_OK)
+
+    var virtual: Set<String> = []
+    var shadow: [String] = []
+    var code = sqlite3_step(stmtPtr)
+    while code == SQLITE_ROW {
+      if let name = sqlite3_column_text(stmtPtr, 0), let type = sqlite3_column_text(stmtPtr, 1) {
+        if String(cString: type) == "virtual" {
+          virtual.insert(String(cString: name).lowercased())
+        } else {
+          shadow.append(String(cString: name))
+        }
+      }
+      code = sqlite3_step(stmtPtr)
+    }
+    try check(code, db: dbPtr, is: SQLITE_DONE)
+    return (virtual, shadow)
   }
 
   /// How often SQLite has re-prepared `stmtPtr` on its own.

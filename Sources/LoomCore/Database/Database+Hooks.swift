@@ -145,6 +145,7 @@ extension DatabaseHandle.ResourceStore {
     accessor: UnsafePointer<CChar>?,
     database: Database?
   ) {
+    guard !isReadRecordingSuspended else { return }
     let collector = database.flatMap { RegionRecording.collectors[ObjectIdentifier($0)] }
     guard collector != nil || attribution != nil, let table else { return }
 
