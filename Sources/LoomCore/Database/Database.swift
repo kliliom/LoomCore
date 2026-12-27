@@ -63,6 +63,12 @@ public final class Database: Sendable {
   /// lazily via ``getService(_:)`` and removed via ``shutdownService(_:)``.
   var services: [ObjectIdentifier: Service] = [:]
 
+  /// The services ``close()`` is shutting down, or `nil` when no `close()` is running.
+  ///
+  /// Starts as the registry `close()` emptied. A service asked for from a `shutdown()`
+  /// meanwhile is found or created here and never enters ``services``.
+  var closingServices: [ObjectIdentifier: Service]?
+
   /// Off-actor interrupt channel for this connection, backing ``interrupt()`` and
   /// task-cancellation handlers — the only database facility reachable without
   /// hopping onto ``DatabaseActor``.
@@ -102,6 +108,12 @@ public final class Database: Sendable {
   /// service should not issue statements from `shutdown()`: `close()` may be running
   /// inside a stepper or a transaction body.
   ///
+  /// The connection stays open until every service was notified. A `close()` called from a
+  /// `shutdown()` returns at once and leaves the rest to the call that is already running.
+  /// ``getService(_:)`` called from a `shutdown()` returns the instance that was registered
+  /// when `close()` began, shut down already or not; for a class that was not registered it
+  /// creates an instance that is shut down before `close()` returns and is never registered.
+  ///
   /// ```swift
   /// let tempURL = URL(fileURLWithPath: "/tmp/scratch.sqlite")
   /// let db = try await Database.open(url: tempURL)
@@ -114,13 +126,20 @@ public final class Database: Sendable {
       "close() must not be called from a connection hook (rowDidChange, connectionWillCommit, connectionDidRollback)."
     )
 
-    // Empty the registry first so a service that looks itself up from `shutdown()` finds
-    // nothing, and a second `close()` has no one left to notify.
-    let registered = services
+    // A `shutdown()` below called `close()`: this call is already closing the database.
+    guard closingServices == nil else { return }
+
+    // Empty the registry first so a service that looks itself up with `service(_:)` from
+    // `shutdown()` finds nothing. `getService` adds to `closingServices` meanwhile, so the
+    // loop runs until nobody is left to notify.
+    closingServices = services
     services = [:]
-    for service in registered.values {
+    var notified: Set<ObjectIdentifier> = []
+    while let (type, service) = closingServices?.first(where: { !notified.contains($0.key) }) {
+      notified.insert(type)
       service.shutdown()
     }
+    closingServices = nil
 
     handle.close()
     // Wake the gate so queued operations observe the closed handle instead of waiting

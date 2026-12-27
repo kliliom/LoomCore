@@ -158,7 +158,9 @@ extension Database {
     ///
     /// ``database`` may already be `nil` if the owning ``Database`` has been deallocated, and
     /// `close()` may be running inside a stepper or a transaction body, so avoid issuing
-    /// further queries from this method.
+    /// further queries from this method. While `close()` runs, the connection is still open
+    /// here, ``Database/getService(_:)`` returns the services that were registered when it
+    /// began, and a nested ``Database/close()`` does nothing.
     open func shutdown() {}
   }
 
@@ -170,7 +172,21 @@ extension Database {
   /// let cache = await db.getService(QueryCache.self)
   /// let same = await db.getService(QueryCache.self)  // identical instance
   /// ```
+  ///
+  /// While ``close()`` is shutting the services down, nothing is registered: a call from a
+  /// ``Service/shutdown()`` returns the instance that was registered when `close()` began,
+  /// or creates one that `close()` shuts down before it returns.
   public func getService<T: Service>(_ type: T.Type) -> T {
+    // Called from a `shutdown()` while `close()` runs: nothing is registered any more.
+    if let closing = closingServices {
+      if let service = closing[ObjectIdentifier(type)] as? T {
+        return service
+      }
+      let service = T(database: self)
+      closingServices?[ObjectIdentifier(type)] = service
+      return service
+    }
+
     guard let service = services[ObjectIdentifier(type)] as? T else {
       let service = T(database: self)
       services[ObjectIdentifier(type)] = service

@@ -60,6 +60,83 @@ struct DatabaseHookTeardownTests {
 
   struct BodyError: Error {}
 
+  /// Asks for its sibling from `shutdown()`, as a service that flushes through another would.
+  @DatabaseActor
+  final class DependentService: Database.Service {
+    var sibling: RecordingService?
+
+    override func shutdown() {
+      sibling = database?.getService(RecordingService.self)
+    }
+  }
+
+  /// Closes the database from `shutdown()` and records whether the connection was still open.
+  @DatabaseActor
+  class ClosingService: Database.Service {
+    var shutdowns = 0
+    var wasOpenAtShutdown: Bool?
+
+    override func shutdown() {
+      shutdowns += 1
+      wasOpenAtShutdown = (try? database?.handle.ptr) != nil
+      database?.close()
+    }
+  }
+
+  @DatabaseActor
+  final class SecondClosingService: ClosingService {}
+
+  /// Registers a service of a class that was not registered before, from `shutdown()`.
+  @DatabaseActor
+  final class LateRegisteringService: Database.Service {
+    var late: SecondRecordingService?
+
+    override func shutdown() {
+      late = database?.getService(SecondRecordingService.self)
+    }
+  }
+
+  @Test("getService from shutdown() during close returns the registered sibling, not a new one")
+  func testGetServiceFromShutdownDuringClose() async throws {
+    let db = try Database.openInMemory()
+    let recording = db.getService(RecordingService.self)
+    let dependent = db.getService(DependentService.self)
+
+    db.close()
+
+    #expect(dependent.sibling === recording)
+    #expect(recording.events == ["shutdown"])
+    #expect(db.service(RecordingService.self) == nil)
+    #expect(db.service(DependentService.self) == nil)
+  }
+
+  @Test("A service first asked for from shutdown() during close is shut down too and not registered")
+  func testServiceCreatedDuringCloseIsShutDown() async throws {
+    let db = try Database.openInMemory()
+    let registering = db.getService(LateRegisteringService.self)
+
+    db.close()
+
+    let late = try #require(registering.late)
+    #expect(late.events == ["shutdown"])
+    #expect(db.service(SecondRecordingService.self) == nil)
+  }
+
+  @Test("close() from shutdown() leaves the connection open until every service was notified")
+  func testCloseFromShutdownDuringClose() async throws {
+    let db = try Database.openInMemory()
+    let first = db.getService(ClosingService.self)
+    let second = db.getService(SecondClosingService.self)
+
+    db.close()
+
+    #expect(first.shutdowns == 1)
+    #expect(second.shutdowns == 1)
+    #expect(first.wasOpenAtShutdown == true)
+    #expect(second.wasOpenAtShutdown == true)
+    #expect((try? db.handle.ptr) == nil)
+  }
+
   /// Makes every later `ROLLBACK` on `db` fail to prepare, which is the only way to reach
   /// the failed-rollback path without an I/O fault: an authorizer that denies it.
   static func denyRollback(on db: Database) throws {
