@@ -48,7 +48,7 @@ extension Database {
 
   /// Reads a boolean `sqlite3_db_config` option, after setting it when `value` is given.
   @discardableResult
-  private func configurationFlag(_ option: Int32, on dbPtr: OpaquePointer, set value: Bool? = nil) throws -> Bool {
+  func configurationFlag(_ option: Int32, on dbPtr: OpaquePointer, set value: Bool? = nil) throws -> Bool {
     var result: Int32 = 0
     // A negative value reads the option without changing it.
     let argument: Int32 = value.map { $0 ? 1 : 0 } ?? -1

@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import Testing
 
 @_spi(Testing) @testable import LoomCore
@@ -424,6 +425,7 @@ struct DatabaseRegionTests {
     let db = try await Self.makeDatabase()
     try await db.exec("CREATE VIRTUAL TABLE ft USING fts5(body)")
     db.resetStatementStatistics()
+    let reads = db.handle.resourceStore.tableKindsReads
 
     let ((inner, executed), outer) = try await db.recordingReadRegion {
       try await db.recordingExecutedSQL {
@@ -437,6 +439,267 @@ struct DatabaseRegionTests {
     #expect(outer == inner)
     #expect(executed == ["SELECT x FROM a"])
     #expect(db.statementStatistics.prepares == 1)
+    // The lookup did run, at the end of the inner scope, while the outer one was recording.
+    #expect(db.handle.resourceStore.tableKindsReads == reads + 1)
+  }
+
+  // MARK: - The cached table kinds
+
+  /// The region of a query on `ft`, recorded after the module connected and compiled its
+  /// internal statements outside the scope, so that only the schema can supply the shadow
+  /// tables.
+  static func regionOfFT(in db: Database) async throws -> DatabaseRegion {
+    try await db.exec("SELECT COUNT(*) FROM ft")
+    return try await Self.region(of: "SELECT COUNT(*) FROM ft", in: db)
+  }
+
+  static let replaceFTWithVirtualTable = """
+    DROP TABLE ft;
+    CREATE VIRTUAL TABLE ft USING fts5(body);
+    INSERT INTO ft (body) VALUES ('hello');
+    """
+
+  @Test("The schema is asked for the table kinds once while nothing is written")
+  func testTableKindsAreCached() async throws {
+    let db = try await Self.makeDatabase()
+    try await db.exec("CREATE VIRTUAL TABLE ft USING fts5(body)")
+    let store = db.handle.resourceStore
+    let before = store.tableKindsReads
+
+    for _ in 0..<3 {
+      _ = try await Self.region(of: "SELECT x FROM a", in: db)
+      #expect(try await Self.regionOfFT(in: db).tables["ft_data"] == [])
+    }
+    #expect(store.tableKindsReads == before + 1)
+
+    // A committed write of this connection changes the data version: one more look.
+    try await db.exec("INSERT INTO c (n) VALUES ('delta')")
+    for _ in 0..<3 {
+      #expect(try await Self.regionOfFT(in: db).tables["ft_data"] == [])
+    }
+    #expect(store.tableKindsReads == before + 2)
+
+    // Writes inside an open transaction change nothing until they commit.
+    try await db.transaction { db in
+      _ = try await Self.region(of: "SELECT x FROM a", in: db)
+      let inside = store.tableKindsReads
+      try await db.exec("INSERT INTO c (n) VALUES ('epsilon')")
+      _ = try await Self.region(of: "SELECT x FROM a", in: db)
+      #expect(store.tableKindsReads == inside)
+    }
+  }
+
+  @Test("A table replaced by a virtual table of the same name is seen before the change commits")
+  func testTableKindsAfterUncommittedChange() async throws {
+    let db = try await Self.makeDatabase()
+    try await db.exec("CREATE TABLE ft (body TEXT)")
+
+    try await db.transaction { db in
+      #expect(try await Self.regionOfFT(in: db) == DatabaseRegion(tables: ["ft": []]))
+      try await db.execScript(Self.replaceFTWithVirtualTable)
+      #expect(try await Self.regionOfFT(in: db).tables["ft_data"] == [])
+
+      try await db.exec("DROP TABLE ft")
+      try await db.exec("CREATE TABLE ft (body TEXT)")
+      #expect(try await Self.regionOfFT(in: db) == DatabaseRegion(tables: ["ft": []]))
+    }
+  }
+
+  @Test(
+    "A virtual table that a rollback brought back enters the region with its shadow tables",
+    arguments: ["transaction", "savepoint", "conflict"],
+    [false, true]
+  )
+  func testTableKindsAfterRollback(rollback: String, onDisk: Bool) async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("loom-region-\(UUID().uuidString).sqlite")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let db = try onDisk ? Database.open(url: url) : Database.openInMemory()
+    try await db.execScript(
+      """
+      CREATE TABLE a (id INTEGER PRIMARY KEY, x TEXT);
+      CREATE TABLE strict (x INTEGER UNIQUE ON CONFLICT ROLLBACK);
+      CREATE VIRTUAL TABLE ft USING fts5(body);
+      """
+    )
+    _ = db.getService(Tracker.self)
+    struct Undo: Error {}
+
+    /// Replaces `ft` with an ordinary table and caches the table kinds that way.
+    func replace(_ db: Database) async throws {
+      try await db.exec("DROP TABLE ft")
+      try await db.exec("CREATE TABLE ft (body TEXT)")
+      #expect(try await Self.regionOfFT(in: db) == DatabaseRegion(tables: ["ft": []]))
+    }
+
+    switch rollback {
+    case "savepoint":
+      try await db.transaction { db in
+        await #expect(throws: Undo.self) {
+          try await db.transaction { db in
+            try await replace(db)
+            throw Undo()
+          }
+        }
+        let region = try await Self.regionOfFT(in: db)
+        #expect(region.tables["ft_data"] == [])
+      }
+    case "conflict":
+      await #expect(throws: LoomError.self) {
+        try await db.transaction { db in
+          try await replace(db)
+          try await db.exec("INSERT INTO strict (x) VALUES (1)")
+          // SQLite rolls the whole transaction back on its own here.
+          try await db.exec("INSERT INTO strict (x) VALUES (1)")
+        }
+      }
+    default:
+      await #expect(throws: Undo.self) {
+        try await db.transaction { db in
+          try await replace(db)
+          throw Undo()
+        }
+      }
+    }
+
+    #expect(try await Self.regionOfFT(in: db).tables["ft_data"] == [])
+  }
+
+  @Test("A hand-made table that the module takes for a shadow table is seen before it commits, and so is its drop")
+  func testTableKindsAfterUncommittedShadowTable() async throws {
+    let db = try await Self.makeDatabase()
+    // The system SQLite is defensive by default and then refuses such a table. A caller can
+    // turn that off through `directAccess`.
+    try db.configurationFlag(SQLITE_DBCONFIG_DEFENSIVE, on: db.handle.ptr, set: false)
+    // Without `columnsize`, FTS5 creates no `_docsize` table but still claims the name.
+    try await db.exec("CREATE VIRTUAL TABLE ft USING fts5(body, columnsize=0)")
+    try await db.exec("CREATE VIRTUAL TABLE temp.tv USING fts5(body, columnsize=0)")
+
+    try await db.transaction { db in
+      #expect(try await Self.regionOfFT(in: db).tables["ft_docsize"] == nil)
+      #expect(try await Self.region(of: "SELECT COUNT(*) FROM tv", in: db).tables["tv_docsize"] == nil)
+
+      try await db.exec("CREATE TABLE ft_docsize (id INTEGER PRIMARY KEY, sz BLOB)")
+      #expect(try await Self.regionOfFT(in: db).tables["ft_docsize"] == [])
+      try await db.exec("CREATE TEMP TABLE tv_docsize (id INTEGER PRIMARY KEY, sz BLOB)")
+      #expect(try await Self.region(of: "SELECT COUNT(*) FROM tv", in: db).tables["tv_docsize"] == [])
+
+      try await db.exec("DROP TABLE ft_docsize")
+      #expect(try await Self.regionOfFT(in: db).tables["ft_docsize"] == nil)
+      try await db.exec("DROP TABLE temp.tv_docsize")
+      #expect(try await Self.region(of: "SELECT COUNT(*) FROM tv", in: db).tables["tv_docsize"] == nil)
+    }
+  }
+
+  @Test("A renamed virtual table enters the region with its renamed shadow tables before the rename commits")
+  func testTableKindsAfterUncommittedRename() async throws {
+    let db = try await Self.makeDatabase()
+    try await db.exec("CREATE VIRTUAL TABLE ft USING fts5(body)")
+    // A rename reads the temp schema. Were this the first use of it, the temp database
+    // would come into being there, and that alone would make the cached answer stale.
+    try await db.exec("CREATE TEMP TABLE scratch (x INTEGER)")
+
+    try await db.transaction { db in
+      #expect(try await Self.regionOfFT(in: db).tables["ft_data"] == [])
+      try await db.exec("ALTER TABLE ft RENAME TO renamed")
+      try await db.exec("SELECT COUNT(*) FROM renamed")
+      let region = try await Self.region(of: "SELECT COUNT(*) FROM renamed", in: db)
+      #expect(region.tables["renamed_data"] == [])
+      #expect(region.tables["ft_data"] == nil)
+    }
+  }
+
+  @Test("A virtual table of a database attached later enters the region with its shadow tables")
+  func testTableKindsAfterAttach() async throws {
+    let sideURL = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "loom-region-\(UUID().uuidString).sqlite"
+    )
+    defer { try? FileManager.default.removeItem(at: sideURL) }
+    let side = try Database.open(url: sideURL)
+    try await side.exec("CREATE VIRTUAL TABLE ft USING fts5(body)")
+    side.close()
+
+    let db = try await Self.makeDatabase()
+    _ = try await Self.region(of: "SELECT x FROM a", in: db)
+
+    try await db.exec(raw: "ATTACH DATABASE '\(sideURL.path)' AS side")
+    #expect(try await Self.regionOfFT(in: db).tables["ft_data"] == [])
+
+    try await db.exec("CREATE TABLE ft (body TEXT)")
+    try await db.exec("DETACH DATABASE side")
+    #expect(try await Self.regionOfFT(in: db) == DatabaseRegion(tables: ["ft": []]))
+  }
+
+  @Test("A change made while change tracking was off is seen once it is back on, uncommitted too")
+  func testTableKindsAfterReinstall() async throws {
+    let db = try await Self.makeDatabase()
+    try await db.exec("CREATE TABLE ft (body TEXT)")
+
+    try await db.transaction { db in
+      #expect(try await Self.regionOfFT(in: db) == DatabaseRegion(tables: ["ft": []]))
+      db.shutdownService(Tracker.self)
+      #expect(!db.isChangeTrackingInstalled)
+      try await db.execScript(Self.replaceFTWithVirtualTable)
+      _ = db.getService(Tracker.self)
+      #expect(try await Self.regionOfFT(in: db).tables["ft_data"] == [])
+    }
+  }
+
+  @Test(
+    "A table that another connection replaced by a virtual table of the same name is seen",
+    arguments: ["DELETE", "WAL"]
+  )
+  func testTableKindsAfterForeignChange(journalMode: String) async throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("loom-region-\(UUID().uuidString).sqlite")
+    defer {
+      for suffix in ["", "-wal", "-shm"] {
+        try? FileManager.default.removeItem(atPath: url.path + suffix)
+      }
+    }
+
+    let db = try Database.open(url: url)
+    try await db.exec(raw: "PRAGMA journal_mode = \(journalMode)")
+    try await db.exec("CREATE TABLE ft (body TEXT)")
+    _ = db.getService(Tracker.self)
+    #expect(try await Self.regionOfFT(in: db) == DatabaseRegion(tables: ["ft": []]))
+    let store = db.handle.resourceStore
+    let before = store.tableKindsReads
+
+    let other = try Database.open(url: url)
+    try await other.execScript(Self.replaceFTWithVirtualTable)
+
+    #expect(try await Self.regionOfFT(in: db).tables["ft_data"] == [])
+    #expect(store.tableKindsReads == before + 1)
+
+    // And back again, while the other connection stays open.
+    try await other.execScript("DROP TABLE ft; CREATE TABLE ft (body TEXT);")
+    #expect(try await Self.regionOfFT(in: db) == DatabaseRegion(tables: ["ft": []]))
+    #expect(try await Self.regionOfFT(in: db) == DatabaseRegion(tables: ["ft": []]))
+    #expect(store.tableKindsReads == before + 2)
+    other.close()
+  }
+
+  @Test("A virtual table in an attached database that another connection created is seen")
+  func testTableKindsAfterForeignChangeInAttachedDatabase() async throws {
+    let directory = FileManager.default.temporaryDirectory
+    let mainURL = directory.appendingPathComponent("loom-region-\(UUID().uuidString).sqlite")
+    let sideURL = directory.appendingPathComponent("loom-region-\(UUID().uuidString).sqlite")
+    defer {
+      try? FileManager.default.removeItem(at: mainURL)
+      try? FileManager.default.removeItem(at: sideURL)
+    }
+
+    let side = try Database.open(url: sideURL)
+    try await side.exec("CREATE TABLE ft (body TEXT)")
+
+    let db = try Database.open(url: mainURL)
+    try await db.exec(raw: "ATTACH DATABASE '\(sideURL.path)' AS side")
+    _ = db.getService(Tracker.self)
+    #expect(try await Self.regionOfFT(in: db) == DatabaseRegion(tables: ["ft": []]))
+
+    try await side.execScript(Self.replaceFTWithVirtualTable)
+    side.close()
+
+    #expect(try await Self.regionOfFT(in: db).tables["ft_data"] == [])
   }
 
   @Test("A region that names the virtual table in another case still gets the shadow tables")

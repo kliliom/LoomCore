@@ -86,6 +86,8 @@ extension DatabaseHandle.ResourceStore {
     sqlite3_commit_hook(dbPtr, commitHookCallback, context)
     sqlite3_rollback_hook(dbPtr, rollbackHookCallback, context)
     sqlite3_set_authorizer(dbPtr, authorizerCallback, context)
+    // Nothing watched the schema while the authorizer was not LoomCore's.
+    tableKinds = nil
     isChangeTrackingInstalled = true
   }
 
@@ -114,6 +116,10 @@ extension DatabaseHandle.ResourceStore {
     accessor: UnsafePointer<CChar>?,
     database: Database?
   ) -> Int32 {
+    if Self.invalidatesTableKinds(action: action, first: first) {
+      tableKinds = nil
+    }
+
     switch action {
     case SQLITE_DROP_TABLE, SQLITE_DROP_TEMP_TABLE, SQLITE_DROP_VIEW, SQLITE_DROP_TEMP_VIEW, SQLITE_DROP_VTABLE:
       rememberedDropName = first.map { String(cString: $0) }
@@ -315,6 +321,9 @@ private let authorizerCallback:
 private let rollbackHookCallback: @convention(c) (UnsafeMutableRawPointer?) -> Void = { context in
   guard let context = hookContext(from: context) else { return }
   DatabaseActor.assumeIsolated {
-    context.takeUnretainedValue().database?.dispatchConnectionDidRollback()
+    let context = context.takeUnretainedValue()
+    // A rollback undoes schema changes, and SQLite decides on some without a statement.
+    context.store?.tableKinds = nil
+    context.database?.dispatchConnectionDidRollback()
   }
 }

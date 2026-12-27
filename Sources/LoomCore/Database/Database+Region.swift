@@ -111,8 +111,8 @@ extension Database {
   /// A virtual table enters the region with its shadow tables (`ft_data`, `ft_content`, …),
   /// each as a whole table. SQLite reports a write to a virtual table under those names
   /// (see ``Service/rowDidChange(_:)``), so the region of a query on the virtual table
-  /// intersects the changes of a write to it. Looking the shadow tables up costs one schema
-  /// query at the end of every scope that read something.
+  /// intersects the changes of a write to it. The schema is asked for them once and again
+  /// after the database changed, through this connection or another one.
   ///
   /// - Parameter body: The work whose reads are collected.
   /// - Returns: The value of `body` and the region its statements read.
@@ -155,12 +155,10 @@ extension Database {
   /// closed database.
   private func addShadowTables(to region: inout DatabaseRegion) throws {
     guard !region.isEmpty, let dbPtr = try? handle.ptr else { return }
-    let schema = try handle.resourceStore.virtualAndShadowTables(on: dbPtr)
+    let schema = try handle.resourceStore.currentTableKinds(on: dbPtr)
     guard !schema.virtual.isEmpty else { return }
 
-    for table in region.tables.keys {
-      let prefix = table.lowercased()
-      guard schema.virtual.contains(prefix) else { continue }
+    for prefix in region.tables.keys.map({ $0.lowercased() }) where schema.virtual.contains(prefix) {
       // SQLite names a shadow table `<virtual table>_<suffix>`. An ordinary table with such
       // a name is not listed as a shadow table.
       for shadow in schema.shadow where shadow.lowercased().hasPrefix(prefix + "_") {
@@ -188,36 +186,108 @@ extension DatabaseHandle.ResourceStore {
     var region = DatabaseRegion()
   }
 
-  /// The virtual tables of every attached schema, lowercased, and the shadow tables as the
-  /// schema spells them, which is how the update hook reports them.
+  /// What the schema says about table names, as far as read regions need it.
+  struct TableKinds {
+    /// The virtual tables of every attached schema, lowercased.
+    var virtual: Set<String> = []
+
+    /// The shadow tables as the schema spells them, which is how the update hook reports
+    /// them.
+    var shadow: [String] = []
+
+    /// The data version of every attached schema when the answer was read.
+    var dataVersions: [String: UInt32] = [:]
+  }
+
+  /// The table kinds, from the cache while it is valid, otherwise from the schema.
+  ///
+  /// Two things make the cache stale. A statement of this connection that may change which
+  /// tables exist drops it when the authorizer sees the statement (see
+  /// `invalidatesTableKinds`), which covers a change that is not committed yet. Everything
+  /// committed, by this connection or by another one, changes the data version of the
+  /// database file as this connection sees it: SQLite reloads a schema only after its pager
+  /// noticed that the file changed, and reading the version costs no I/O. A committed write
+  /// of this connection therefore costs one more look at the schema, also when it changed
+  /// no table.
+  func currentTableKinds(on dbPtr: OpaquePointer) throws -> TableKinds {
+    if let cached = tableKinds,
+      cached.dataVersions.allSatisfy({ Self.dataVersion(of: $0.key, on: dbPtr) == $0.value })
+    {
+      return cached
+    }
+    let kinds = try readTableKinds(on: dbPtr)
+    tableKinds = kinds
+    return kinds
+  }
+
+  /// The pager's data version of `schema`, or 0 where there is none yet (a `temp` schema
+  /// nothing was written to).
+  private static func dataVersion(of schema: String, on dbPtr: OpaquePointer) -> UInt32 {
+    var version: UInt32 = 0
+    guard sqlite3_file_control(dbPtr, schema, SQLITE_FCNTL_DATA_VERSION, &version) == SQLITE_OK else { return 0 }
+    return version
+  }
+
+  /// Reads the table kinds from the schema.
   ///
   /// Runs outside the statement cache, the statistics and the executed-SQL recorders, and
   /// its own reads are kept out of every region.
-  func virtualAndShadowTables(on dbPtr: OpaquePointer) throws -> (virtual: Set<String>, shadow: [String]) {
+  private func readTableKinds(on dbPtr: OpaquePointer) throws -> TableKinds {
     isReadRecordingSuspended = true
     defer { isReadRecordingSuspended = false }
 
     var stmtPtr: OpaquePointer?
-    let sql = "SELECT name, type FROM pragma_table_list WHERE type IN ('virtual', 'shadow')"
+    let sql = "SELECT schema, name, type FROM pragma_table_list"
     let prepareCode = sqlite3_prepare_v3(dbPtr, sql, -1, 0, &stmtPtr, nil)
     defer { sqlite3_finalize(stmtPtr) }
     try check(prepareCode, db: dbPtr, is: SQLITE_OK)
+    tableKindsReads += 1
 
-    var virtual: Set<String> = []
-    var shadow: [String] = []
+    var kinds = TableKinds()
+    var schemas: Set<String> = []
     var code = sqlite3_step(stmtPtr)
     while code == SQLITE_ROW {
-      if let name = sqlite3_column_text(stmtPtr, 0), let type = sqlite3_column_text(stmtPtr, 1) {
-        if String(cString: type) == "virtual" {
-          virtual.insert(String(cString: name).lowercased())
-        } else {
-          shadow.append(String(cString: name))
+      if let schemaPtr = sqlite3_column_text(stmtPtr, 0), let namePtr = sqlite3_column_text(stmtPtr, 1),
+        let typePtr = sqlite3_column_text(stmtPtr, 2)
+      {
+        schemas.insert(String(cString: schemaPtr))
+        switch String(cString: typePtr) {
+        case "virtual": kinds.virtual.insert(String(cString: namePtr).lowercased())
+        case "shadow": kinds.shadow.append(String(cString: namePtr))
+        default: break
         }
       }
       code = sqlite3_step(stmtPtr)
     }
     try check(code, db: dbPtr, is: SQLITE_DONE)
-    return (virtual, shadow)
+
+    // Read after the statement, which may itself have made a pager notice a change: these
+    // are the versions the answer belongs to.
+    for schema in schemas {
+      kinds.dataVersions[schema] = Self.dataVersion(of: schema, on: dbPtr)
+    }
+    return kinds
+  }
+
+  /// Whether an authorizer action may change which tables exist without changing a data
+  /// version the cache holds: a statement that creates, drops or renames a table, attaches
+  /// a schema, or rolls such a statement back to a savepoint.
+  ///
+  /// SQLite raises the table actions for the shadow tables whenever a virtual table is
+  /// created or dropped, so the `VTABLE` actions add nothing. A detached schema has no data
+  /// version any more, which the version check notices. `ROLLBACK TO` arrives as
+  /// `SQLITE_SAVEPOINT` with the operation `ROLLBACK`; a rollback of the whole transaction
+  /// is left to the rollback hook, which also sees the rollbacks SQLite decides on.
+  static func invalidatesTableKinds(action: Int32, first: UnsafePointer<CChar>?) -> Bool {
+    switch action {
+    case SQLITE_CREATE_TABLE, SQLITE_CREATE_TEMP_TABLE, SQLITE_DROP_TABLE, SQLITE_DROP_TEMP_TABLE,
+      SQLITE_ALTER_TABLE, SQLITE_ATTACH:
+      return true
+    case SQLITE_SAVEPOINT:
+      return first.map { String(cString: $0) == "ROLLBACK" } ?? false
+    default:
+      return false
+    }
   }
 
   /// How often SQLite has re-prepared `stmtPtr` on its own.

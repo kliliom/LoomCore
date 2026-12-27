@@ -102,6 +102,14 @@ extension DatabaseHandle {
     // Set while LoomCore runs a statement of its own whose reads belong to no region.
     var isReadRecordingSuspended = false
 
+    // Which tables are virtual and which are shadow tables, or `nil` when the schema has to
+    // be asked again. Kept only while change tracking is installed: the authorizer and the
+    // rollback hook are what notice the uncommitted changes that make it stale.
+    var tableKinds: TableKinds?
+
+    // How often the schema was asked for `tableKinds`.
+    var tableKindsReads = 0
+
     // Reads the authorizer attributes to the statement being compiled or executed.
     var attribution: RegionAttribution?
 
