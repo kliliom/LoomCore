@@ -319,7 +319,10 @@ struct DatabaseExecTests {
 
   @Test(
     "A script that would end the enclosing transaction is refused before the statement runs",
-    arguments: ["COMMIT", "END", "ROLLBACK", "commit transaction", "ROLLBACK TRANSACTION"],
+    arguments: [
+      "COMMIT", "END", "ROLLBACK", "commit transaction", "ROLLBACK TRANSACTION",
+      "/* done */ COMMIT", "-- undo\nROLLBACK", "ROLLBACK TRANSACTION \"to\"",
+    ],
     [false, true]
   )
   func testExecScriptCannotEndEnclosingTransaction(statement: String, tracking: Bool) async throws {
@@ -375,6 +378,11 @@ struct DatabaseExecTests {
         ROLLBACK TO sp;
         RELEASE sp;
         INSERT INTO t VALUES (3);
+        SAVEPOINT "commit";
+        INSERT INTO t VALUES (4);
+        ROLLBACK /* all of it */ TRANSACTION TO SAVEPOINT "commit";
+        RELEASE "commit";
+        EXPLAIN COMMIT;
         """
       )
     }

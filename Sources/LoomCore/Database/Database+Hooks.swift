@@ -99,29 +99,7 @@ extension DatabaseHandle.ResourceStore {
     isChangeTrackingInstalled = false
   }
 
-  /// Refuses `COMMIT` and `ROLLBACK` for the duration of `body`, which runs a script inside a
-  /// transaction scope.
-  ///
-  /// The refusal happens when the statement is compiled, so nothing of it executes. When
-  /// change tracking is not installed, the authorizer is installed for the script alone and
-  /// removed afterwards, which expires the connection's prepared statements. A connection
-  /// has one authorizer slot, so one installed through `directAccess` is gone afterwards.
-  func guardingScript<T>(on dbPtr: OpaquePointer, _ body: () throws -> T) rethrows -> T {
-    let installsAuthorizer = !isChangeTrackingInstalled
-    if installsAuthorizer {
-      sqlite3_set_authorizer(dbPtr, authorizerCallback, Unmanaged.passUnretained(hookContext).toOpaque())
-    }
-    isGuardingScript = true
-    defer {
-      isGuardingScript = false
-      if installsAuthorizer {
-        sqlite3_set_authorizer(dbPtr, nil, nil)
-      }
-    }
-    return try body()
-  }
-
-  /// Decides one authorizer callback. Denies only for the script guard.
+  /// Decides one authorizer callback. Never denies a statement.
   ///
   /// `SQLITE_IGNORE` for `SQLITE_DELETE` disables the truncate optimisation, so
   /// `DELETE FROM t` deletes row by row and the update hook sees every row. SQLite raises
@@ -136,18 +114,6 @@ extension DatabaseHandle.ResourceStore {
     accessor: UnsafePointer<CChar>?,
     database: Database?
   ) -> Int32 {
-    // The script guard is the one case that denies. `END` is reported as `COMMIT`;
-    // `SAVEPOINT`, `RELEASE` and `ROLLBACK TO` arrive as `SQLITE_SAVEPOINT` and pass.
-    if action == SQLITE_TRANSACTION, isGuardingScript, let first {
-      let operation = String(cString: first)
-      if operation == "COMMIT" || operation == "ROLLBACK" {
-        return SQLITE_DENY
-      }
-    }
-
-    // Installed for a script only: nothing but the guard applies.
-    guard isChangeTrackingInstalled else { return SQLITE_OK }
-
     switch action {
     case SQLITE_DROP_TABLE, SQLITE_DROP_TEMP_TABLE, SQLITE_DROP_VIEW, SQLITE_DROP_TEMP_VIEW, SQLITE_DROP_VTABLE:
       rememberedDropName = first.map { String(cString: $0) }

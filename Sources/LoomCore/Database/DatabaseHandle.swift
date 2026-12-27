@@ -99,10 +99,6 @@ extension DatabaseHandle {
     // handler is installed and a locked database fails at once.
     var busyTimeout: Int32 = 0
 
-    // Set while `execScript` runs inside a transaction scope: the authorizer then denies
-    // `COMMIT` and `ROLLBACK`, so a script cannot end the enclosing transaction.
-    var isGuardingScript = false
-
     // Reads the authorizer attributes to the statement being compiled or executed.
     var attribution: RegionAttribution?
 

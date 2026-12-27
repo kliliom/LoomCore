@@ -176,4 +176,44 @@ struct DatabaseDirectAccessTests {
 
     #expect(filename == nil || filename == "")
   }
+
+  @Test("A script inside a transaction leaves an authorizer installed through directAccess in place")
+  func testScriptInTransactionKeepsCallerAuthorizer() async throws {
+    let db = try Database.openInMemory()
+    try await db.execScript("CREATE TABLE t (x INTEGER); CREATE TABLE locked (x INTEGER);")
+
+    try await db.directAccess { dbPtr in
+      let rc = sqlite3_set_authorizer(
+        dbPtr,
+        { _, action, table, _, _, _ in
+          guard action == SQLITE_INSERT, let table, String(cString: table) == "locked" else {
+            return SQLITE_OK
+          }
+          return SQLITE_DENY
+        },
+        nil
+      )
+      #expect(rc == SQLITE_OK)
+    }
+
+    // The caller's authorizer still decides while the script runs.
+    await #expect(throws: LoomError.self) {
+      try await db.transaction { db in
+        try await db.execScript("INSERT INTO t VALUES (1); INSERT INTO locked VALUES (1);")
+      }
+    }
+
+    try await db.transaction { db in
+      try await db.execScript("INSERT INTO t VALUES (2);")
+    }
+
+    // And it is still installed after the script.
+    await #expect(throws: LoomError.self) {
+      try await db.exec("INSERT INTO locked VALUES (2)")
+    }
+    let locked = try await db.query("SELECT COUNT(*) FROM locked") { stmt, _ in
+      try Int.column(of: stmt, at: 0)
+    }
+    #expect(locked == [0])
+  }
 }

@@ -283,26 +283,11 @@ extension Database {
 
     let wasAutocommit = sqlite3_get_autocommit(dbPtr) != 0
 
-    // Inside a transaction scope the script must not end the transaction. The authorizer
-    // refuses such a statement when it is compiled, before any of it runs.
-    guard activeTransactionToken == nil else {
-      try handle.resourceStore.guardingScript(on: dbPtr) {
-        try runScriptStatements(script, dbPtr: dbPtr, wasAutocommit: wasAutocommit, isGuarded: true)
-      }
-      return
-    }
-
-    try runScriptStatements(script, dbPtr: dbPtr, wasAutocommit: wasAutocommit, isGuarded: false)
+    try runScriptStatements(script, dbPtr: dbPtr, wasAutocommit: wasAutocommit)
   }
 
-  /// Steps through the statements of `script`. `isGuarded` says that the authorizer is
-  /// refusing `COMMIT` and `ROLLBACK`.
-  private func runScriptStatements(
-    _ script: String,
-    dbPtr: OpaquePointer,
-    wasAutocommit: Bool,
-    isGuarded: Bool
-  ) throws {
+  /// Steps through the statements of `script`.
+  private func runScriptStatements(_ script: String, dbPtr: OpaquePointer, wasAutocommit: Bool) throws {
     do {
       try script.withCString { start in
         var cursor: UnsafePointer<CChar>? = start
@@ -314,17 +299,7 @@ extension Database {
 
           var ptr: OpaquePointer?
           var tail: UnsafePointer<CChar>?
-          let prepareCode = sqlite3_prepare_v3(dbPtr, current, -1, 0, &ptr, &tail)
-          if isGuarded, prepareCode == SQLITE_AUTH {
-            // The only statements the authorizer refuses are the guarded ones.
-            sqlite3_finalize(ptr)
-            throw LoomError.core(
-              .invalidScript,
-              message:
-                "Script statement would end the enclosing transaction. Scripts inside `transaction { }` must not contain COMMIT or ROLLBACK."
-            )
-          }
-          try check(prepareCode, db: dbPtr, is: SQLITE_OK)
+          try check(sqlite3_prepare_v3(dbPtr, current, -1, 0, &ptr, &tail), db: dbPtr, is: SQLITE_OK)
 
           // A nil statement means SQLite consumed the rest as whitespace or comments.
           guard let ptr else { break }
@@ -342,7 +317,20 @@ extension Database {
 
           // SQLite reports the script's text from the end of the previous statement up to
           // and including this statement's `;`.
-          recordExecution(of: sqlite3_sql(ptr).map { String(cString: $0) } ?? "")
+          let sql = sqlite3_sql(ptr).map { String(cString: $0) } ?? ""
+
+          // Inside a transaction scope the script must not end the transaction. The
+          // statement is refused here, compiled but not stepped, so nothing of it runs.
+          // The connection's authorizer slot is left alone: it may hold the caller's own.
+          if activeTransactionToken != nil, Self.statementEndsTransaction(sql) {
+            throw LoomError.core(
+              .invalidScript,
+              message:
+                "Script statement would end the enclosing transaction. Scripts inside `transaction { }` must not contain COMMIT or ROLLBACK."
+            )
+          }
+
+          recordExecution(of: sql)
 
           var code = sqlite3_step(ptr)
           while code == SQLITE_ROW {
@@ -350,7 +338,7 @@ extension Database {
           }
           try check(code, db: dbPtr, is: SQLITE_DONE)
 
-          // Second line of defence behind the authorizer's refusal: a statement that ended
+          // Second line of defence behind the refusal above: a statement that ended
           // the enclosing `transaction()` leaves the machinery's own COMMIT/ROLLBACK doomed —
           // surface it at the statement that did it, before any further statements run
           // outside the transaction.
